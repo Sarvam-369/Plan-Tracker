@@ -95,7 +95,31 @@ const PlanTracker = (() => {
     REFLECTION_KEYS.forEach(function (k, i) { reflection[k] = ref[i]; });
     const lists = {};
     Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name, tz); });
-    return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, lists: lists, updatedAt: new Date().toISOString() };
+    return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, lists: lists,
+      options: options_(sh), updatedAt: new Date().toISOString() };
+  }
+
+  /** Values of a cell's dropdown (list or range rule), or null. */
+  function dropdown_(range) {
+    try {
+      const dv = range.getDataValidation();
+      if (!dv) return null;
+      const type = dv.getCriteriaType(), vals = dv.getCriteriaValues();
+      const C = SpreadsheetApp.DataValidationCriteria;
+      let out = null;
+      if (type === C.VALUE_IN_LIST) out = vals[0];
+      else if (type === C.VALUE_IN_RANGE) out = [].concat.apply([], vals[0].getDisplayValues());
+      return out ? out.map(String).filter(function (x) { return x.trim() !== ''; }) : null;
+    } catch (err) { return null; }
+  }
+
+  function options_(sh) {
+    const o = { blockCategories: dropdown_(sh.getRange(FIRST_ROW, COL.category)), blockStatuses: dropdown_(sh.getRange(FIRST_ROW, COL.status)) };
+    const t = listSheet_('todo'), d = listSheet_('date'), n = listSheet_('note');
+    if (t) { o.todoCategories = dropdown_(t.getRange(LIST_FIRST, 4)); o.todoPriorities = dropdown_(t.getRange(LIST_FIRST, 5)); o.todoStatuses = dropdown_(t.getRange(LIST_FIRST, 7)); }
+    if (d) o.dateCategories = dropdown_(d.getRange(LIST_FIRST, 5));
+    if (n) o.noteCategories = dropdown_(n.getRange(LIST_FIRST, 4));
+    return o;
   }
 
   function listSheet_(name) {
@@ -134,8 +158,6 @@ const PlanTracker = (() => {
       Object.keys(c.fields || {}).forEach(function (f) {
         let v = c.fields[f];
         if (f === 'alignment' || f === 'time' || !COL[f]) return; // alignment is a formula; time is fixed
-        if (f === 'category' && v !== '' && CATEGORIES.indexOf(v) < 0) throw new Error('Bad category');
-        if (f === 'status' && v !== '' && STATUSES.indexOf(v) < 0) throw new Error('Bad status');
         if (f === 'focus') v = (v === null || v === '') ? '' : Math.max(1, Math.min(5, Math.round(Number(v))));
         sh.getRange(row, COL[f]).setValue(v);
       });

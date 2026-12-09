@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.6.0';
+  const VERSION = '1.7.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -11,8 +11,18 @@
     'Deep Work': 'cat-deep', 'Shallow Work': 'cat-shallow', 'Meetings': 'cat-meet', 'Health & Fitness': 'cat-health',
     'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn'
   };
-  const STATUSES = ['Completed', 'Partial', 'Rescheduled', 'Skipped'];
-  const STATUS_LABEL = { Completed: 'Done', Partial: 'Partial', Rescheduled: 'Moved', Skipped: 'Skipped' };
+  const STATUSES = ['Completed', 'Halfway', 'Partial', 'Rescheduled', 'Skipped'];
+  const STATUS_LABEL = { Completed: 'Done', Rescheduled: 'Moved', 'Half Done': 'Half done' };
+  // Weights match the sheet's weighted adherence formula.
+  const STATUS_WEIGHT = { Completed: 1, 'Half Done': 0.5, Halfway: 0.5, Partial: 0.25 };
+  const STATUS_CLASS = (st) => 'st-' + String(st).replace(/\s/g, '');
+  // Dropdown values come from the sheet (so edits there show up here); these are fallbacks.
+  const opt = (key, fallback) => {
+    const v = state.data && state.data.options && state.data.options[key];
+    return Array.isArray(v) && v.length ? v : fallback;
+  };
+  const blockCats = () => opt('blockCategories', CATS);
+  const blockStatuses = () => opt('blockStatuses', STATUSES);
   const REFLECT_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -109,7 +119,7 @@
   function alignment(b) {
     if (!b.status) return '';
     if (b.status === 'Completed') return (b.focus != null && b.focus !== '' && Number(b.focus) <= 2) ? 'Needs Focus' : 'On Track';
-    if (b.status === 'Partial') return 'Needs Focus';
+    if (b.status === 'Partial' || b.status === 'Half Done' || b.status === 'Halfway') return 'Needs Focus';
     return 'Off Track';
   }
   function metrics(d) {
@@ -118,7 +128,8 @@
     const foci = d.blocks.map((b) => b.focus).filter((f) => f != null && f !== '' && !isNaN(f)).map(Number);
     const avg = foci.length ? foci.reduce((a, c) => a + c, 0) / foci.length : 0;
     const deep = d.blocks.filter((b) => b.category === 'Deep Work').length;
-    return { adherence: logged.length ? done / logged.length : 0, avg, deep, done, logged: logged.length };
+    const score = logged.reduce((a, b) => a + (STATUS_WEIGHT[b.status] || 0), 0);
+    return { adherence: logged.length ? score / logged.length : 0, avg, deep, done, logged: logged.length };
   }
 
   /* ---------- API ---------- */
@@ -312,7 +323,7 @@
       const [start, end] = (b.time || '').split(/\s*-\s*/);
       const f = Number(b.focus) || 0;
       const dots = b.focus ? `<span class="dots" aria-label="Focus ${f} of 5">${'●'.repeat(f)}<span class="off">${'●'.repeat(5 - f)}</span></span>` : '';
-      const pill = b.status ? `<span class="pill ${esc(b.status)}">${esc(STATUS_LABEL[b.status] || b.status)}</span>` : '<span class="pill empty">Log</span>';
+      const pill = b.status ? `<span class="pill ${STATUS_CLASS(b.status)}">${esc(STATUS_LABEL[b.status] || b.status)}</span>` : '<span class="pill empty">Log</span>';
       return `<li><button class="block ${CAT_CLASS[b.category] || ''} ${b.index === now ? 'now' : ''}" data-i="${b.index}" ${b.index === now ? 'id="nowBlock"' : ''}>
         <span class="block-time">${esc(start)}<small>${esc(end || '')}</small></span>
         <span class="block-body">
@@ -341,24 +352,27 @@
   }
 
   function renderStats(d) {
-    const max = Math.max(1, ...CATS.map((c) => d.blocks.filter((b) => b.category === c).length));
+    const cats = blockCats();
+    const max = Math.max(1, ...cats.map((c) => d.blocks.filter((b) => b.category === c).length));
     let tp = 0, td = 0;
-    const rows = CATS.map((c) => {
+    const rows = cats.map((c) => {
       const planned = d.blocks.filter((b) => b.category === c).length;
       const done = d.blocks.filter((b) => b.category === c && b.status === 'Completed').length;
       tp += planned; td += done;
-      return `<div class="stat-row ${CAT_CLASS[c]}"><span class="name">${esc(c)}</span>
+      return `<div class="stat-row ${CAT_CLASS[c] || 'cat-other'}"><span class="name">${esc(c)}</span>
         <div class="stack"><div class="planned" style="width:${planned / max * 100}%"></div><div class="done" style="width:${done / max * 100}%"></div></div>
         <span class="val">${done}/${planned}h</span></div>`;
     }).join('');
     $('#catStats').innerHTML = rows + `<div class="stat-row"><span class="name">Total</span><span></span><span class="val"><b>${td}/${tp}h</b></span></div>
       <div class="legend"><span><i></i>Completed</span><span><i class="light"></i>Planned</span></div>`;
 
-    const colors = { Completed: 'var(--ok)', Partial: 'var(--warn)', Rescheduled: 'var(--move)', Skipped: 'var(--bad)' };
-    const smax = Math.max(1, ...STATUSES.map((s) => d.blocks.filter((b) => b.status === s).length));
-    $('#statusStats').innerHTML = STATUSES.map((s) => {
+    const colors = { Completed: 'var(--ok)', Halfway: 'var(--half)', 'Half Done': 'var(--half)', Partial: 'var(--warn)', Rescheduled: 'var(--move)', Skipped: 'var(--bad)' };
+    const sts = blockStatuses().slice();
+    d.blocks.forEach((b) => { if (b.status && !sts.includes(b.status)) sts.push(b.status); });
+    const smax = Math.max(1, ...sts.map((s) => d.blocks.filter((b) => b.status === s).length));
+    $('#statusStats').innerHTML = sts.map((s) => {
       const n = d.blocks.filter((b) => b.status === s).length;
-      return `<div class="stat-row" style="--cat:${colors[s]}"><span class="name">${s}</span>
+      return `<div class="stat-row" style="--cat:${colors[s] || 'var(--brand)'}"><span class="name">${esc(s)}</span>
         <div class="stack"><div class="done" style="width:${n / smax * 100}%"></div></div><span class="val">${n} h</span></div>`;
     }).join('');
   }
@@ -384,7 +398,10 @@
     state.editing = i;
     const f = $('#blockForm');
     $('#sheetTitle').textContent = b.time.replace(' - ', ' – ');
-    f.elements.category.value = CATS.includes(b.category) ? b.category : '';
+    const cats = blockCats().slice(); if (b.category && !cats.includes(b.category)) cats.push(b.category);
+    f.elements.category.innerHTML = '<option value="">—</option>' + cats.map((c) => '<option>' + esc(c) + '</option>').join('');
+    f.elements.category.value = b.category || '';
+    $('#statusSeg').innerHTML = blockStatuses().map((st) => '<button type="button" data-v="' + esc(st) + '">' + esc(STATUS_LABEL[st] || st) + '</button>').join('');
     f.elements.planned.value = b.planned || '';
     f.elements.actual.value = b.actual || '';
     f.elements.notes.value = b.notes || '';
@@ -560,10 +577,10 @@
       title: 'task', label: 'task',
       fields: [
         { k: 'task', label: 'Task', type: 'text', required: true },
-        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Errands', 'Finance'] },
-        { k: 'priority', label: 'Priority', type: 'seg', options: ['High', 'Medium', 'Low'] },
+        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Errands', 'Finance'], opt: 'todoCategories' },
+        { k: 'priority', label: 'Priority', type: 'seg', options: ['High', 'Medium', 'Low'], opt: 'todoPriorities' },
         { k: 'due', label: 'Due date', type: 'date' },
-        { k: 'status', label: 'Status', type: 'select', options: ['Not Started', 'In Progress', 'Completed', 'Blocked'] },
+        { k: 'status', label: 'Status', type: 'select', options: ['Not Started', 'In Progress', 'Completed', 'Blocked'], opt: 'todoStatuses' },
         { k: 'notes', label: 'Notes', type: 'textarea' },
       ],
       defaults: () => ({ done: false, category: 'Work', priority: 'Medium', status: 'Not Started' }),
@@ -573,7 +590,7 @@
       fields: [
         { k: 'event', label: 'Event / milestone', type: 'text', required: true },
         { k: 'date', label: 'Date', type: 'date', required: true },
-        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Finance', 'Social', 'Holiday'] },
+        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Finance', 'Social', 'Holiday'], opt: 'dateCategories' },
         { k: 'notes', label: 'Notes', type: 'textarea' },
       ],
       defaults: () => ({ category: 'Personal', date: todayYmd() }),
@@ -582,7 +599,7 @@
       title: 'title', label: 'note',
       fields: [
         { k: 'title', label: 'Title / topic', type: 'text', required: true },
-        { k: 'category', label: 'Category', type: 'select', options: ['Meeting', 'Ideas', 'Personal', 'Reference', 'Project'] },
+        { k: 'category', label: 'Category', type: 'select', options: ['Meeting', 'Ideas', 'Personal', 'Reference', 'Project'], opt: 'noteCategories' },
         { k: 'date', label: 'Date', type: 'date' },
         { k: 'pin', label: 'Pin to top', type: 'check' },
         { k: 'details', label: 'Note details', type: 'textarea', rows: 6 },
@@ -708,8 +725,10 @@
     }
     state.itemEditing = { list, row: item.row, isNew: !!item._new, orig: item };
     $('#itemTitle').textContent = (item._new ? 'New ' : 'Edit ') + sch.label;
-    $('#itemForm').innerHTML = sch.fields.map((f) => {
-      const v = item[f.k] ?? '';
+    $('#itemForm').innerHTML = sch.fields.map((f0) => {
+      const v = item[f0.k] ?? '';
+      const f = Object.assign({}, f0);
+      if (f.opt) { f.options = opt(f.opt, f.options).slice(); if (v && !f.options.includes(v)) f.options.push(v); }
       if (f.type === 'select') return '<label>' + f.label + '<select name="' + f.k + '"><option value=""></option>' +
         f.options.map((o) => '<option ' + (o === v ? 'selected' : '') + '>' + esc(o) + '</option>').join('') + '</select></label>';
       if (f.type === 'seg') return '<div class="field"><span class="field-label">' + f.label + '</span><div class="seg item-seg" data-k="' + f.k + '">' +
