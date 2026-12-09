@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.5.0';
+  const VERSION = '1.6.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -405,10 +405,10 @@
   function showView(name) {
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     const tab = ['reflect', 'stats', 'settings'].includes(name) ? 'more' : name;
-    $('.eyebrow').textContent = { today: 'Plan vs. actual', todo: 'To-do list', dates: 'Important dates', notes: 'Notes' }[name] || 'Plan Tracker';
+    $('.eyebrow').textContent = { today: 'Plan vs. actual', agenda: 'Agenda', notes: 'Notes' }[name] || 'Plan Tracker';
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tab));
-    const fabList = { todo: 'todo', dates: 'date', notes: 'note' }[name];
-    $('#fab').hidden = !fabList || !listItems(fabList);
+    const fabList = { agenda: 'agenda', notes: 'note' }[name];
+    $('#fab').hidden = !fabList || (fabList === 'agenda' ? !(listItems('todo') || listItems('date')) : !listItems(fabList));
     if (fabList) $('#fab').dataset.list = fabList;
     if (name === 'stats') loadHistory();
     if (name === 'settings') loadFontPreviews();
@@ -601,62 +601,82 @@
   }
 
   function renderLists() {
-    renderTodos(); renderDates(); renderNotes();
+    renderAgenda(); renderNotes();
     const active = ($('.view.active') || {}).id || '';
-    const fabList = { 'view-todo': 'todo', 'view-dates': 'date', 'view-notes': 'note' }[active];
-    $('#fab').hidden = !fabList || !listItems(fabList);
+    const fab = { 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active];
+    $('#fab').hidden = !fab;
   }
 
-  function renderTodos() {
-    const items = listItems('todo'); const el = $('#todoList');
-    if (!items) { needScript(el); $('#todoKpis').hidden = true; return; }
-    $('#todoKpis').hidden = false;
-    const total = items.length, done = items.filter((t) => t.done).length;
-    const pct = total ? done / total : 0;
-    $('#todoTotal').textContent = total; $('#todoDone').textContent = done; $('#todoPending').textContent = total - done;
+  function todoCard(t) {
+    const days = daysFromToday(t.due);
+    const due = t.due ? (days < 0 && !t.done ? '<span class="overdue">Overdue · ' + esc(shortDate(t.due)) + '</span>' : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : 'Due ' + esc(shortDate(t.due))) : '';
+    const status = t.status ? '<span class="pill st-' + esc(t.status.replace(/\s/g, '')) + '">' + esc(t.status) + '</span>' : '';
+    return '<li class="item todo ' + (t.done ? 'is-done' : '') + '">' +
+      '<input type="checkbox" class="todo-check" data-row="' + t.row + '" ' + (t.done ? 'checked' : '') + ' aria-label="Done">' +
+      '<button class="item-main" data-list="todo" data-row="' + t.row + '">' +
+        '<span class="item-title">' + esc(t.task) + (pendingRow('todo', t.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
+        '<span class="item-meta">' + (t.priority ? '<span class="prio prio-' + esc(t.priority) + '">● ' + esc(t.priority) + '</span>' : '') +
+          (t.category ? '<span>' + esc(t.category) + '</span>' : '') + (due ? '<span>' + due + '</span>' : '') + '</span>' +
+        (t.notes ? '<span class="item-note">' + esc(t.notes) + '</span>' : '') +
+      '</button>' + status + '</li>';
+  }
+
+  function dateCard(x) {
+    const u = urgencyOf(x.d);
+    const big = x.d == null ? '–' : x.d === 0 ? 'Today' : Math.abs(x.d);
+    const unit = x.d == null || x.d === 0 ? '' : Math.abs(x.d) === 1 ? (x.d < 0 ? 'day ago' : 'day') : x.d < 0 ? 'days ago' : 'days';
+    return '<li><button class="item date-item u-' + u + '" data-list="date" data-row="' + x.row + '">' +
+      '<span class="countdown"><b>' + big + '</b><small>' + unit + '</small></span>' +
+      '<span class="item-body"><span class="item-title">' + esc(x.event) + (pendingRow('date', x.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
+      '<span class="item-meta"><span class="kind-tag">📅 Date</span><span>' + esc(shortDate(x.date)) + '</span>' + (x.category ? '<span>' + esc(x.category) + '</span>' : '') + '</span>' +
+      (x.notes ? '<span class="item-note">' + esc(x.notes) + '</span>' : '') + '</span>' +
+      (u ? '<span class="pill urg-' + u + '">' + u + '</span>' : '') + '</button></li>';
+  }
+
+  function renderAgenda() {
+    const tasks = listItems('todo'), dates = listItems('date'), el = $('#agendaList');
+    if (!tasks && !dates) { needScript(el); $('#agendaKpis').hidden = true; return; }
+    $('#agendaKpis').hidden = false;
+    const T = tasks || [], D = dates || [];
+    const done = T.filter((t) => t.done).length, pct = T.length ? done / T.length : 0;
     $('#todoPct').textContent = Math.round(pct * 100) + '%'; $('#todoBar').style.width = (pct * 100) + '%';
-    const f = state.todoFilter || 'open';
-    const pr = { High: 0, Medium: 1, Low: 2 };
-    const list = items.filter((t) => f === 'all' || (f === 'open' ? !t.done : t.done)).sort((a, b) =>
-      (a.done - b.done) || ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0) || ((pr[a.priority] ?? 3) - (pr[b.priority] ?? 3)));
-    el.innerHTML = list.length ? list.map((t) => {
-      const days = daysFromToday(t.due);
-      const due = t.due ? (days < 0 && !t.done ? '<span class="overdue">Overdue · ' + esc(shortDate(t.due)) + '</span>' : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : 'Due ' + esc(shortDate(t.due))) : '';
-      const status = t.status ? '<span class="pill st-' + esc(t.status.replace(/\s/g, '')) + '">' + esc(t.status) + '</span>' : '';
-      return '<li class="item todo ' + (t.done ? 'is-done' : '') + '" data-row="' + t.row + '">' +
-        '<input type="checkbox" class="todo-check" data-row="' + t.row + '" ' + (t.done ? 'checked' : '') + ' aria-label="Done">' +
-        '<button class="item-main" data-list="todo" data-row="' + t.row + '">' +
-          '<span class="item-title">' + esc(t.task) + (pendingRow('todo', t.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
-          '<span class="item-meta">' + (t.priority ? '<span class="prio prio-' + esc(t.priority) + '">● ' + esc(t.priority) + '</span>' : '') +
-            (t.category ? '<span>' + esc(t.category) + '</span>' : '') + (due ? '<span>' + due + '</span>' : '') + '</span>' +
-          (t.notes ? '<span class="item-note">' + esc(t.notes) + '</span>' : '') +
-        '</button>' + status + '</li>';
-    }).join('') : '<li class="card muted">' + (f === 'open' ? 'Nothing pending. 🎉' : 'No tasks here yet.') + '</li>';
-  }
+    $('#todoDone').textContent = done; $('#todoTotal').textContent = T.length;
+    $('#todoPending').textContent = T.length - done;
+    const week = T.filter((t) => !t.done && t.due && daysFromToday(t.due) >= 0 && daysFromToday(t.due) <= 7).length +
+      D.filter((x) => x.date && daysFromToday(x.date) >= 0 && daysFromToday(x.date) <= 7).length;
+    $('#agendaWeek').textContent = week;
 
-  function renderDates() {
-    const items = listItems('date'); const el = $('#dateList');
-    if (!items) { needScript(el); $('#dateKpis').hidden = true; return; }
-    $('#dateKpis').hidden = false;
-    const withDays = items.map((x) => Object.assign({}, x, { d: daysFromToday(x.date) }));
-    $('#dateUpcoming').textContent = withDays.filter((x) => x.d != null && x.d >= 0).length;
-    $('#dateWeek').textContent = withDays.filter((x) => x.d != null && x.d >= 0 && x.d <= 7).length;
-    $('#dateMonth').textContent = withDays.filter((x) => x.d != null && x.d >= 0 && x.d <= 30).length;
-    const upcoming = withDays.filter((x) => x.d == null || x.d >= 0).sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9));
-    const past = withDays.filter((x) => x.d != null && x.d < 0).sort((a, b) => b.d - a.d);
-    const card = (x) => {
-      const u = urgencyOf(x.d);
-      const big = x.d == null ? '–' : x.d === 0 ? 'Today' : x.d === 1 ? '1' : Math.abs(x.d);
-      const unit = x.d == null || x.d === 0 ? '' : x.d === 1 ? 'day' : x.d < 0 ? 'days ago' : 'days';
-      return '<li><button class="item date-item u-' + u + '" data-list="date" data-row="' + x.row + '">' +
-        '<span class="countdown"><b>' + big + '</b><small>' + unit + '</small></span>' +
-        '<span class="item-body"><span class="item-title">' + esc(x.event) + (pendingRow('date', x.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
-        '<span class="item-meta"><span>' + esc(shortDate(x.date)) + '</span>' + (x.category ? '<span>' + esc(x.category) + '</span>' : '') + '</span>' +
-        (x.notes ? '<span class="item-note">' + esc(x.notes) + '</span>' : '') + '</span>' +
-        (u ? '<span class="pill urg-' + u + '">' + u + '</span>' : '') + '</button></li>';
-    };
-    el.innerHTML = (upcoming.length ? upcoming.map(card).join('') : '<li class="card muted">No upcoming dates.</li>') +
-      (past.length ? '<li class="list-sep">Past</li>' + past.map(card).join('') : '');
+    const f = state.agendaFilter || 'all';
+    const entries = [];
+    if (f !== 'dates') T.forEach((t) => entries.push({ kind: 'todo', d: daysFromToday(t.due), key: t.due || '', item: t }));
+    if (f !== 'tasks') D.forEach((x) => entries.push({ kind: 'date', d: daysFromToday(x.date), key: x.date || '', item: Object.assign({}, x, { d: daysFromToday(x.date) }) }));
+
+    const pr = { High: 0, Medium: 1, Low: 2 };
+    const groups = new Map(); const add = (name, e) => { if (!groups.has(name)) groups.set(name, []); groups.get(name).push(e); };
+    const order = ['Overdue', 'Today', 'Tomorrow']; const dayOf = {};
+    entries.forEach((e) => {
+      if (e.kind === 'todo' && e.item.done) return add('Completed', e);
+      if (e.d == null) return add(e.kind === 'todo' ? 'No due date' : 'No date', e);
+      if (e.d < 0) return add(e.kind === 'todo' ? 'Overdue' : 'Past dates', e);
+      if (e.d === 0) return add('Today', e);
+      if (e.d === 1) return add('Tomorrow', e);
+      if (e.d <= 7) { const n = shortDate(e.key); dayOf[n] = e.d; return add(n, e); }
+      return add('Later', e);
+    });
+    Object.keys(dayOf).sort((a, b) => dayOf[a] - dayOf[b]).forEach((n) => order.push(n));
+    order.push('Later', 'No due date', 'No date', 'Completed', 'Past dates');
+    const sortIn = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) || (a.kind === 'date' ? -1 : 1) ||
+      ((pr[a.item.priority] ?? 3) - (pr[b.item.priority] ?? 3));
+    const html = order.filter((g) => groups.has(g)).map((g) => {
+      const list = groups.get(g).sort(g === 'Past dates' ? (a, b) => b.d - a.d : sortIn);
+      const cards = list.map((e) => e.kind === 'todo' ? todoCard(e.item) : dateCard(e.item)).join('');
+      const cls = g === 'Overdue' ? ' sep-bad' : '';
+      if (g === 'Completed' || g === 'Past dates') {
+        return '<li><details class="fold"><summary class="list-sep">' + g + ' (' + list.length + ')</summary><ul class="items">' + cards + '</ul></details></li>';
+      }
+      return '<li class="list-sep' + cls + '">' + g + '</li>' + cards;
+    }).join('');
+    el.innerHTML = html || '<li class="card muted">Nothing here yet. Tap + to add a task or a date.</li>';
   }
 
   function renderNotes() {
@@ -735,7 +755,7 @@
   }
 
   function bindLists() {
-    $('#todoList').addEventListener('change', (e) => {
+    $('#agendaList').addEventListener('change', (e) => {
       if (!e.target.classList.contains('todo-check')) return;
       const row = Number(e.target.dataset.row); const t = listItems('todo').find((x) => x.row === row);
       const fields = { done: e.target.checked };
@@ -743,19 +763,31 @@
       else if (t && t.status === 'Completed') fields.status = 'In Progress';
       queue({ type: 'list', list: 'todo', row, fields });
     });
-    ['#todoList', '#dateList', '#noteList'].forEach((sel) => $(sel).addEventListener('click', (e) => {
+    ['#agendaList', '#noteList'].forEach((sel) => $(sel).addEventListener('click', (e) => {
       const b = e.target.closest('[data-list][data-row]'); if (b && b.tagName === 'BUTTON') openItem(b.dataset.list, Number(b.dataset.row));
     }));
-    $$('#todoChips .chip').forEach((c) => c.addEventListener('click', () => {
-      state.todoFilter = c.dataset.filter; $$('#todoChips .chip').forEach((x) => x.classList.toggle('active', x === c)); renderTodos();
+    $$('#agendaChips .chip').forEach((c) => c.addEventListener('click', () => {
+      state.agendaFilter = c.dataset.filter; $$('#agendaChips .chip').forEach((x) => x.classList.toggle('active', x === c)); renderAgenda();
     }));
     $('#noteSearch').addEventListener('input', renderNotes);
-    $('#fab').addEventListener('click', () => openItem($('#fab').dataset.list, null));
+    $('#fab').addEventListener('click', () => {
+      const l = $('#fab').dataset.list;
+      if (l !== 'agenda') return openItem(l, null);
+      const opts = [['todo', '✅', 'Task', 'Something to do, with priority and due date'], ['date', '📅', 'Important date', 'An event or deadline to count down to']]
+        .filter(([k]) => listItems(k));
+      if (opts.length === 1) return openItem(opts[0][0], null);
+      state.itemEditing = null;
+      $('#itemTitle').textContent = 'Add to agenda';
+      $('#itemForm').innerHTML = '<div class="menu">' + opts.map(([k, ic, t, d]) =>
+        '<button type="button" class="menu-item" data-add="' + k + '"><span class="mi-ic">' + ic + '</span><span><b>' + t + '</b><small>' + d + '</small></span><span class="chev">›</span></button>').join('') + '</div>';
+      $('#itemBackdrop').hidden = false; $('#itemSheet').hidden = false; document.body.style.overflow = 'hidden';
+    });
     $('#itemForm').addEventListener('submit', saveItem);
     $('#itemForm').addEventListener('click', (e) => {
       const sb = e.target.closest('.item-seg button');
       if (sb) { $$('button', sb.parentElement).forEach((x) => x.classList.toggle('on', x === sb)); return; }
       if (e.target.id === 'itemDelete') deleteItem();
+      const addBtn = e.target.closest('[data-add]'); if (addBtn) openItem(addBtn.dataset.add, null);
     });
     $('#itemClose').addEventListener('click', closeItem);
     $('#itemBackdrop').addEventListener('click', closeItem);
