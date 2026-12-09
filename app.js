@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.11.0';
+  const VERSION = '1.12.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -390,6 +390,134 @@
     }).join('');
   }
 
+  /* ---------- Switching days ---------- */
+  // Saves the open day to the History tab and opens another one (its saved data, or a fresh day).
+  async function openDay(ymd) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd || '') || (state.data && ymd === state.data.date)) return;
+    if (isDemo()) { queue({ type: 'date', value: ymd }); return; }
+    if (!navigator.onLine) { toast('Go online to change the day'); return; }
+    toast('Opening ' + fmtDate(ymd) + '…');
+    try {
+      if (state.pending.length) await flush();
+      if (state.pending.length) throw new Error('your last edits are not saved yet');
+      state.syncing = true; setStatus();
+      state.writes = (state.writes || 0) + 1;
+      const { data } = await api('switchDay', { date: ymd });
+      state.data = data; state.lastError = ''; save(LS.data, data);
+      render(); toast('Opened ' + fmtDate(ymd));
+      if ($('#view-calendar').classList.contains('active')) renderCalendar();
+    } catch (e) {
+      if (/Unknown action/.test(e.message)) { queue({ type: 'date', value: ymd }); toast('Update the sheet script to keep each day\'s data'); }
+      else toast('Could not open day: ' + e.message);
+    } finally { state.syncing = false; setStatus(); }
+  }
+
+  /* ---------- Calendar: monthly & yearly rollups ---------- */
+  const cal = { mode: 'month', y: null, m: null, days: null, old: false };
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const ymdOf = (y, m, d) => y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  function calDays() {
+    const map = {};
+    (cal.days || []).forEach((h) => { map[h.date] = h.b.map(([category, status]) => ({ category, status })); });
+    if (state.data && /^\d{4}-\d{2}-\d{2}$/.test(state.data.date || '')) map[state.data.date] = state.data.blocks;
+    const out = {};
+    Object.keys(map).forEach((k) => { const blocks = map[k]; const m = metrics({ blocks }); out[k] = Object.assign(m, { blocks }); });
+    return out;
+  }
+  async function openCalendar() {
+    if (cal.y == null) { const b = baseYmd(); cal.y = +b.slice(0, 4); cal.m = +b.slice(5, 7) - 1; }
+    renderCalendar();
+    if (isDemo()) return;
+    try {
+      const { history } = await api('history');
+      cal.old = Array.isArray(history) && history.length > 0 && !history[0].b;
+      cal.days = cal.old ? [] : history;
+      renderCalendar();
+    } catch (e) { toast('Could not load history: ' + e.message); }
+  }
+  function periodSummary(list) {
+    const logged = list.filter((x) => x.logged);
+    const adh = logged.length ? logged.reduce((a, x) => a + x.adherence, 0) / logged.length : 0;
+    const deep = list.reduce((a, x) => a + x.deep, 0);
+    const done = list.reduce((a, x) => a + x.done, 0);
+    return { days: logged.length, adh, deep, done };
+  }
+  function calKpis(sum) {
+    return '<div class="cal-kpis">' +
+      '<div><small>Days logged</small><b>' + sum.days + '</b></div>' +
+      '<div><small>Adherence</small><b>' + (sum.days ? Math.round(sum.adh * 100) + '%' : '–') + '</b></div>' +
+      '<div><small>Deep work</small><b>' + sum.deep + 'h</b></div>' +
+      '<div><small>Completed</small><b>' + sum.done + 'h</b></div></div>';
+  }
+  const tint = (adh) => 'color-mix(in srgb, var(--brand) ' + Math.round(12 + adh * 50) + '%, var(--card))';
+  function renderCalendar() {
+    const days = calDays(), active = state.data && state.data.date, today = todayYmd();
+    setSeg('#calModeSeg', cal.mode);
+    let html = '', inPeriod = [];
+    if (cal.old) html += '<div class="card muted small" style="margin-bottom:10px">Update the sheet script (PlanTracker.gs) to keep a history of each day. Until then only the open day shows.</div>';
+    if (cal.mode === 'month') {
+      $('#calTitle').textContent = MONTHS[cal.m] + ' ' + cal.y;
+      const n = new Date(cal.y, cal.m + 1, 0).getDate();
+      const lead = (new Date(cal.y, cal.m, 1).getDay() + 6) % 7;
+      for (let d = 1; d <= n; d++) { const k = ymdOf(cal.y, cal.m, d); if (days[k]) inPeriod.push(days[k]); }
+      html += calKpis(periodSummary(inPeriod));
+      html += '<div class="card"><div class="cal-grid">' + ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((w) => '<span class="cal-wd">' + w + '</span>').join('');
+      for (let i = 0; i < lead; i++) html += '<span></span>';
+      for (let d = 1; d <= n; d++) {
+        const k = ymdOf(cal.y, cal.m, d), x = days[k];
+        const cls = ['cal-day', x && x.logged ? 'logged' : '', k === active ? 'active' : '', k === today ? 'today' : ''].join(' ');
+        html += '<button class="' + cls + '" data-ymd="' + k + '"' + (x && x.logged ? ' style="background:' + tint(x.adherence) + '"' : '') + '>' +
+          '<span class="cal-num">' + d + '</span>' + (x && x.logged ? '<span class="cal-pct">' + Math.round(x.adherence * 100) + '%</span>' : '') + '</button>';
+      }
+      html += '</div><p class="muted small cal-hint">Tap a day to open it. The day you leave is saved to the History tab first.</p></div>';
+    } else {
+      $('#calTitle').textContent = String(cal.y);
+      Object.keys(days).forEach((k) => { if (+k.slice(0, 4) === cal.y) inPeriod.push(days[k]); });
+      html += calKpis(periodSummary(inPeriod));
+      html += '<div class="cal-year">' + MONTHS.map((name, m) => {
+        const list = Object.keys(days).filter((k) => +k.slice(0, 4) === cal.y && +k.slice(5, 7) - 1 === m).map((k) => days[k]);
+        const sm = periodSummary(list);
+        const isActive = active && +active.slice(0, 4) === cal.y && +active.slice(5, 7) - 1 === m;
+        return '<button class="cal-month' + (isActive ? ' active' : '') + '" data-month="' + m + '">' +
+          '<span class="cm-name">' + name.slice(0, 3) + (isActive ? '<i class="cm-dot"></i>' : '') + '</span>' +
+          (sm.days ? '<span class="cm-pct">' + Math.round(sm.adh * 100) + '%</span><span class="bar"><span class="bar-fill" style="width:' + Math.round(sm.adh * 100) + '%"></span></span>' +
+            '<span class="cm-meta">' + sm.days + ' day' + (sm.days > 1 ? 's' : '') + ' · ' + sm.deep + 'h deep</span>'
+            : '<span class="cm-meta">No logged days</span>') + '</button>';
+      }).join('') + '</div>';
+    }
+    $('#calBody').innerHTML = html;
+    // Category hours for the period
+    const cats = blockCats().slice();
+    inPeriod.forEach((x) => x.blocks.forEach((b) => { if (b.category && !cats.includes(b.category)) cats.push(b.category); }));
+    const rows = cats.map((c) => {
+      let planned = 0, done = 0;
+      inPeriod.forEach((x) => x.blocks.forEach((b) => { if (b.category === c) { planned++; if (b.status === 'Completed') done++; } }));
+      return { c, planned, done };
+    }).filter((r) => r.planned);
+    const max = Math.max(1, ...rows.map((r) => r.planned));
+    $('#calCatTitle').textContent = 'Category hours · ' + (cal.mode === 'month' ? MONTHS[cal.m] : cal.y);
+    $('#calCats').innerHTML = rows.length ? rows.map((r) => '<div class="stat-row ' + (CAT_CLASS[r.c] || 'cat-other') + '"><span class="name">' + esc(r.c) + '</span>' +
+      '<div class="stack"><div class="planned" style="width:' + (r.planned / max * 100) + '%"></div><div class="done" style="width:' + (r.done / max * 100) + '%"></div></div>' +
+      '<span class="val">' + r.done + '/' + r.planned + 'h</span></div>').join('') + '<div class="legend"><span><i></i>Completed</span><span><i class="light"></i>Planned</span></div>'
+      : '<p class="muted small">No days in this period yet.</p>';
+  }
+  function bindCalendar() {
+    $$('#calModeSeg button').forEach((b) => b.addEventListener('click', () => { cal.mode = b.dataset.v; renderCalendar(); }));
+    const step = (dir) => {
+      if (cal.mode === 'year') cal.y += dir;
+      else { cal.m += dir; if (cal.m < 0) { cal.m = 11; cal.y--; } if (cal.m > 11) { cal.m = 0; cal.y++; } }
+      renderCalendar();
+    };
+    $('#calPrev').addEventListener('click', () => step(-1));
+    $('#calNext').addEventListener('click', () => step(1));
+    $('#calBody').addEventListener('click', (e) => {
+      const day = e.target.closest('[data-ymd]');
+      if (day) { const k = day.dataset.ymd; if (state.data && k === state.data.date) showView('today'); else openDay(k).then(() => showView('today')); return; }
+      const mo = e.target.closest('[data-month]');
+      if (mo) { cal.mode = 'month'; cal.m = Number(mo.dataset.month); renderCalendar(); window.scrollTo({ top: 0 }); }
+    });
+  }
+
   async function loadHistory() {
     const el = $('#historyStats');
     if (isDemo()) return;
@@ -434,13 +562,14 @@
   function showView(name) {
     exitSel();
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-    const tab = ['reflect', 'stats', 'settings'].includes(name) ? 'more' : name;
-    $('.eyebrow').textContent = { today: 'Plan vs. actual', agenda: 'Agenda', notes: 'Notes' }[name] || 'Plan Tracker';
+    const tab = ['reflect', 'stats', 'settings', 'calendar'].includes(name) ? 'more' : name;
+    $('.eyebrow').textContent = { today: 'Plan vs. actual', agenda: 'Agenda', notes: 'Notes', calendar: 'Calendar' }[name] || 'Plan Tracker';
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tab));
     const fabList = { agenda: 'agenda', notes: 'note' }[name];
     $('#fab').hidden = !fabList || (fabList === 'agenda' ? !(listItems('todo') || listItems('date')) : !listItems(fabList));
     if (fabList) $('#fab').dataset.list = fabList;
     if (name === 'stats') loadHistory();
+    if (name === 'calendar') openCalendar();
     if (name === 'settings') loadFontPreviews();
     window.scrollTo({ top: 0 });
   }
@@ -464,7 +593,7 @@
       picker.value = state.data?.date || todayYmd();
       if (picker.showPicker) picker.showPicker(); else picker.click();
     });
-    picker.addEventListener('change', () => { if (picker.value) queue({ type: 'date', value: picker.value }); });
+    picker.addEventListener('change', () => { if (picker.value) openDay(picker.value); });
 
     $$('#filterChips .chip').forEach((c) => c.addEventListener('click', () => {
       state.filter = c.dataset.filter;
@@ -1057,6 +1186,7 @@
   $('#versionLabel').textContent = `Plan Tracker v${VERSION}`;
   bind();
   bindLists();
+  bindCalendar();
   bindCategories();
   if (!state.config) { state.config = { demo: true }; }
   if (!state.data) state.data = isDemo() ? demoData() : null;

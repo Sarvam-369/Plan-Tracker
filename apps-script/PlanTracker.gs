@@ -79,8 +79,8 @@ const PlanTracker = (() => {
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
-      if (action === 'newDay') {
-        newDay_(req.date, !!req.keepPlan);
+      if (action === 'newDay' || action === 'switchDay') {
+        switchDay_(req.date, req.keepPlan !== false);
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
@@ -272,19 +272,54 @@ const PlanTracker = (() => {
     sh.getRange('C3').setValue(toDate_(m[0]));
   }
 
-  /** Copies today into the History tab, then clears the day for a fresh start. */
-  function newDay_(ymd, keepPlan) {
-    const sh = sheet_();
+  // ---------- Day history ----------
+  // The "Daily schedule" tab holds one day. Every day you leave (by changing the date) is saved
+  // to the History tab, 24 rows per day, and loaded back when you return to that date.
+  const HIST_HEADERS = ['Date', 'Time Block', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Focus (1-5)', 'Alignment', 'Reflection Notes',
+    'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
+    'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy'];
+
+  function histSheet_(create) {
     const ss = SpreadsheetApp.getActive();
     let hist = ss.getSheetByName(HISTORY_NAME);
-    if (!hist) {
+    if (!hist && create) {
       hist = ss.insertSheet(HISTORY_NAME);
-      hist.appendRow(['Date', 'Time Block', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Focus (1-5)', 'Alignment', 'Reflection Notes',
-        'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
-        'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy']);
+      hist.appendRow(HIST_HEADERS);
       hist.setFrozenRows(1);
+      hist.getRange('A:A').setNumberFormat('@');
     }
-    const d = read_();
+    return hist;
+  }
+
+  function histYmd_(v, tz) {
+    return v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').trim();
+  }
+
+  function dayHasData_(d) {
+    return d.blocks.some(function (b) { return b.actual || b.status || b.notes; }) ||
+      REFLECTION_KEYS.some(function (k) { return d.reflection[k]; }) ||
+      d.priorities.some(function (p) { return p.done; });
+  }
+
+  /** Writes day d into History, replacing any rows already saved for that date. */
+  function saveDay_(d) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date || '')) return;
+    const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+    const has = dayHasData_(d);
+    const hist = histSheet_(has);
+    if (!hist) return;
+    const last = hist.getLastRow();
+    if (last >= 2) {
+      const dates = hist.getRange(2, 1, last - 1, 1).getValues();
+      for (let i = dates.length - 1; i >= 0; i--) {
+        if (histYmd_(dates[i][0], tz) !== d.date) continue;
+        let j = i;
+        while (j - 1 >= 0 && histYmd_(dates[j - 1][0], tz) === d.date) j--;
+        hist.deleteRows(j + 2, i - j + 1);
+        i = j;
+      }
+    }
+    if (!has) return;
     const rows = d.blocks.map(function (b, i) {
       const base = [d.date, b.time, b.category, b.planned, b.actual, b.status, b.focus === null ? '' : b.focus, b.alignment, b.notes];
       if (i === 0) {
@@ -293,34 +328,68 @@ const PlanTracker = (() => {
       }
       return base.concat(['', '', '', '', '', '', '', '', '', '', '']);
     });
-    hist.getRange(hist.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+    const at = hist.getLastRow() + 1;
+    hist.getRange(at, 1, rows.length, 1).setNumberFormat('@');
+    hist.getRange(at, 1, rows.length, rows[0].length).setValues(rows);
+  }
 
-    // Clear today's actuals (planned tasks and categories stay as a template unless keepPlan is false).
-    const C = cols_(sh);
-    ['actual', 'status', 'focus', 'notes'].concat(keepPlan ? [] : ['planned']).forEach(function (k) {
-      if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).clearContent();
+  /** History rows grouped by date: { 'yyyy-MM-dd': [row, ...] } (rows are 20-column arrays). */
+  function histRows_() {
+    const hist = histSheet_(false);
+    const out = {};
+    if (!hist || hist.getLastRow() < 2) return out;
+    const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+    hist.getRange(2, 1, hist.getLastRow() - 1, HIST_HEADERS.length).getValues().forEach(function (r) {
+      const k = histYmd_(r[0], tz);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
+      (out[k] = out[k] || []).push(r);
     });
-    sh.getRange('K6:K8').setValue(false);
-    sh.getRange('L11:L15').clearContent();
+    return out;
+  }
+
+  /** Fills the Daily schedule tab with the saved day ymd, or a fresh day (plan kept as a template). */
+  function loadDay_(sh, ymd, keepPlan) {
+    const C = cols_(sh);
+    const rows = (histRows_()[ymd] || []).slice(0, BLOCKS);
+    const col = function (k, vals) { if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).setValues(vals.map(function (v) { return [v]; })); };
+    const pick = function (idx) { const a = []; for (let i = 0; i < BLOCKS; i++) a.push(rows[i] ? rows[i][idx] : ''); return a; };
+    if (rows.length) {
+      col('category', pick(2)); col('planned', pick(3)); col('actual', pick(4)); col('status', pick(5));
+      if (C.focus) col('focus', pick(6));
+      col('notes', pick(8));
+      const r0 = rows[0];
+      sh.getRange('K6:L8').setValues([[r0[10] === true || r0[10] === 'TRUE', r0[9]], [r0[12] === true || r0[12] === 'TRUE', r0[11]], [r0[14] === true || r0[14] === 'TRUE', r0[13]]]);
+      sh.getRange('L11:L15').setValues([[r0[15]], [r0[16]], [r0[17]], [r0[18]], [r0[19]]]);
+    } else {
+      ['actual', 'status', 'focus', 'notes'].concat(keepPlan ? [] : ['planned']).forEach(function (k) {
+        if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).clearContent();
+      });
+      sh.getRange('K6:K8').setValue(false);
+      sh.getRange('L11:L15').clearContent();
+    }
     setDate_(sh, ymd);
   }
 
+  /** Saves the current day to History, then opens ymd (its saved data, or a fresh day). */
+  function switchDay_(ymd, keepPlan) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ''))) throw new Error('Bad date');
+    saveDay_(read_());
+    loadDay_(sheet_(), ymd, keepPlan);
+  }
+
+  /** Every saved day plus the open one: [{ date, b: [[category, status], ...], energy }]. */
   function history_() {
-    const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_NAME);
-    if (!hist || hist.getLastRow() < 2) return [];
-    const vals = hist.getRange(2, 1, hist.getLastRow() - 1, 9).getDisplayValues();
-    const byDate = {};
-    const order = [];
-    vals.forEach(function (r) {
-      const k = r[0];
-      if (!byDate[k]) { byDate[k] = { date: k, total: 0, completed: 0, focusSum: 0, focusN: 0, deep: 0 }; order.push(k); }
-      const s = byDate[k];
-      if (r[5]) s.total++;
-      if (r[5] === 'Completed') s.completed++;
-      if (r[6] !== '') { s.focusSum += Number(r[6]); s.focusN++; }
-      if (r[2] === 'Deep Work') s.deep++;
+    const groups = histRows_();
+    const days = {};
+    Object.keys(groups).forEach(function (k) {
+      const rows = groups[k];
+      days[k] = { date: k, b: rows.map(function (r) { return [String(r[2] || ''), String(r[5] || '')]; }), energy: String(rows[0][19] || '') };
     });
-    return order.map(function (k) { return byDate[k]; }).slice(-60);
+    const cur = read_();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cur.date)) {
+      days[cur.date] = { date: cur.date, b: cur.blocks.map(function (x) { return [x.category, x.status]; }), energy: cur.reflection.energy || '', active: true };
+    }
+    return Object.keys(days).sort().map(function (k) { return days[k]; });
   }
 
   function json_(obj) {
