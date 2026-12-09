@@ -210,7 +210,7 @@ const PlanTracker = (() => {
 
   function toDate_(ymd) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
-    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : '';
+    return m ? Utilities.parseDate(m[0] + ' 00:00', SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm') : '';
   }
 
   function applyList_(c) {
@@ -267,7 +267,9 @@ const PlanTracker = (() => {
   function setDate_(sh, ymd) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
     if (!m) throw new Error('Bad date');
-    sh.getRange('C3').setValue(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    // Build midnight in the SPREADSHEET's time zone. new Date(y, m, d) uses the script's
+    // time zone, which can differ and shift the date by a day (and add a time part).
+    sh.getRange('C3').setValue(toDate_(m[0]));
   }
 
   /** Copies today into the History tab, then clears the day for a fresh start. */

@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.10.0';
+  const VERSION = '1.10.1';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -226,6 +226,7 @@
     state.pending = [];
     state.syncing = true; setStatus();
     try {
+      state.writes = (state.writes || 0) + 1;
       const { data } = await api('update', { changes: sending });
       state.pending.forEach((c) => applyLocal(c, data));
       state.data = data; state.lastError = '';
@@ -250,8 +251,10 @@
     if (!navigator.onLine) { setStatus(); return; }
     state.syncing = true; setStatus();
     try {
+      const writesBefore = state.writes || 0;
       const { data } = await api('get');
-      if (!state.pending.length) { state.data = data; save(LS.data, data); }
+      // Ignore a read that started before an edit was sent: it would show the old value.
+      if (!state.pending.length && (state.writes || 0) === writesBefore) { state.data = data; save(LS.data, data); }
       state.lastError = '';
       render();
     } catch (e) {
