@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.4.1';
+  const VERSION = '1.5.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -79,6 +79,28 @@
         fix: 'Set hard stop for 10 AM sync & block 15m buffer.',
         energy: '4 / 5',
       },
+      lists: {
+        todo: [
+          { row: 8, done: true, task: 'Finalize Q4 project roadmap', category: 'Work', priority: 'High', due: '2026-12-08', status: 'Completed', notes: 'Shared with team for review' },
+          { row: 9, done: false, task: 'Prepare weekly team sync agenda', category: 'Work', priority: 'Medium', due: '2026-12-10', status: 'In Progress', notes: 'Include sprint velocity metrics' },
+          { row: 10, done: false, task: 'Renew annual gym membership', category: 'Health', priority: 'Low', due: '2026-12-15', status: 'Not Started', notes: 'Check corporate discount code' },
+          { row: 11, done: false, task: 'Submit December expense report', category: 'Finance', priority: 'High', due: '2026-12-07', status: 'Blocked', notes: 'Waiting on hotel receipt' },
+          { row: 12, done: false, task: 'Pick up groceries and coffee beans', category: 'Errands', priority: 'Low', due: '2026-12-11', status: 'Not Started', notes: '' },
+        ],
+        date: [
+          { row: 8, event: 'Q4 Performance Review', date: '2026-12-11', category: 'Work', notes: 'Prepare self-assessment slides' },
+          { row: 9, event: 'Passport Renewal Deadline', date: '2026-12-18', category: 'Personal', notes: 'Bring 2 photos and old passport' },
+          { row: 10, event: 'Annual Health Checkup', date: '2026-12-28', category: 'Health', notes: 'Fasting required 12 hours prior' },
+          { row: 11, event: 'Year-End Tax Planning Call', date: '2026-12-15', category: 'Finance', notes: 'Review deductions with CPA' },
+          { row: 12, event: 'Team Holiday Dinner', date: '2026-12-22', category: 'Social', notes: 'RSVP confirmed for 7:00 PM' },
+        ],
+        note: [
+          { row: 8, date: '2026-12-09', title: 'Q1 Strategy Brainstorm', category: 'Ideas', pin: true, details: 'Focus on automating weekly reporting workflows and reducing meeting overhead by 20%.' },
+          { row: 9, date: '2026-12-08', title: '1:1 Meeting Takeaways', category: 'Meeting', pin: true, details: 'Manager aligned on Q4 deliverables. Follow up on cross-team API dependencies by Friday.' },
+          { row: 10, date: '2026-12-06', title: 'Book Recommendations', category: 'Personal', pin: false, details: '1) Deep Work by Cal Newport  2) Four Thousand Weeks by Oliver Burkeman' },
+          { row: 11, date: '2026-12-04', title: 'Design System Tokens', category: 'Reference', pin: false, details: 'Primary slate-blue seed #3B5998; use Roboto 10pt for data grids and 18pt bold for page titles.' },
+        ],
+      },
       updatedAt: new Date().toISOString(),
     };
   }
@@ -125,6 +147,15 @@
   /* ---------- Pending edits queue ---------- */
   function queue(change) {
     const p = state.pending;
+    if (change.type === 'list' || change.type === 'listClear') {
+      // Merge edits to the same row, but never across a delete.
+      let last = null;
+      for (let i = p.length - 1; i >= 0; i--) { const c = p[i]; if ((c.type === 'list' || c.type === 'listClear') && c.list === change.list && c.row === change.row) { last = c; break; } }
+      if (change.type === 'list' && last && last.type === 'list') Object.assign(last.fields, change.fields);
+      else p.push(JSON.parse(JSON.stringify(change)));
+      applyLocal(change); save(LS.pending, p); save(LS.data, state.data); render(); scheduleFlush();
+      return;
+    }
     const same = p.find((c) => c.type === change.type &&
       ((c.type === 'block' && c.index === change.index) ||
        (c.type === 'priority' && c.index === change.index) ||
@@ -153,6 +184,12 @@
       d.reflection[c.key] = c.value;
     } else if (c.type === 'date') {
       d.date = c.value;
+    } else if ((c.type === 'list' || c.type === 'listClear') && d.lists && d.lists[c.list]) {
+      const arr = d.lists[c.list];
+      const i = arr.findIndex((x) => x.row === c.row);
+      if (c.type === 'listClear') { if (i >= 0) arr.splice(i, 1); }
+      else if (i >= 0) Object.assign(arr[i], c.fields);
+      else arr.push(Object.assign({ row: c.row }, c.fields));
     }
   }
   let flushTimer = null;
@@ -243,6 +280,7 @@
     renderTimeline(d);
     renderReflection(d);
     renderStats(d);
+    renderLists();
   }
 
   function renderPriorities(d) {
@@ -366,7 +404,12 @@
   /* ---------- Views ---------- */
   function showView(name) {
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-    $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
+    const tab = ['reflect', 'stats', 'settings'].includes(name) ? 'more' : name;
+    $('.eyebrow').textContent = { today: 'Plan vs. actual', todo: 'To-do list', dates: 'Important dates', notes: 'Notes' }[name] || 'Plan Tracker';
+    $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tab));
+    const fabList = { todo: 'todo', dates: 'date', notes: 'note' }[name];
+    $('#fab').hidden = !fabList || !listItems(fabList);
+    if (fabList) $('#fab').dataset.list = fabList;
     if (name === 'stats') loadHistory();
     if (name === 'settings') loadFontPreviews();
     window.scrollTo({ top: 0 });
@@ -506,8 +549,218 @@
     window.addEventListener('online', () => { setStatus(); flush(); });
     window.addEventListener('offline', setStatus);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh({ quiet: true }); });
-    setInterval(() => { if (document.visibilityState === 'visible' && state.editing == null) refresh({ quiet: true }); }, 60000);
+    setInterval(() => { if (document.visibilityState === 'visible' && state.editing == null && !state.itemEditing) refresh({ quiet: true }); }, 60000);
     setInterval(() => { if (state.data) renderTimeline(state.data); }, 5 * 60000); // move the "now" highlight
+  }
+
+  /* ---------- To-Do, Important Dates, Notes ---------- */
+  const LIST_FIRST = 8, LIST_ROWS = 18;
+  const LIST_SCHEMA = {
+    todo: {
+      title: 'task', label: 'task',
+      fields: [
+        { k: 'task', label: 'Task', type: 'text', required: true },
+        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Errands', 'Finance'] },
+        { k: 'priority', label: 'Priority', type: 'seg', options: ['High', 'Medium', 'Low'] },
+        { k: 'due', label: 'Due date', type: 'date' },
+        { k: 'status', label: 'Status', type: 'select', options: ['Not Started', 'In Progress', 'Completed', 'Blocked'] },
+        { k: 'notes', label: 'Notes', type: 'textarea' },
+      ],
+      defaults: () => ({ done: false, category: 'Work', priority: 'Medium', status: 'Not Started' }),
+    },
+    date: {
+      title: 'event', label: 'date',
+      fields: [
+        { k: 'event', label: 'Event / milestone', type: 'text', required: true },
+        { k: 'date', label: 'Date', type: 'date', required: true },
+        { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Finance', 'Social', 'Holiday'] },
+        { k: 'notes', label: 'Notes', type: 'textarea' },
+      ],
+      defaults: () => ({ category: 'Personal', date: todayYmd() }),
+    },
+    note: {
+      title: 'title', label: 'note',
+      fields: [
+        { k: 'title', label: 'Title / topic', type: 'text', required: true },
+        { k: 'category', label: 'Category', type: 'select', options: ['Meeting', 'Ideas', 'Personal', 'Reference', 'Project'] },
+        { k: 'date', label: 'Date', type: 'date' },
+        { k: 'pin', label: 'Pin to top', type: 'check' },
+        { k: 'details', label: 'Note details', type: 'textarea', rows: 6 },
+      ],
+      defaults: () => ({ category: 'Ideas', date: todayYmd(), pin: false }),
+    },
+  };
+  const listItems = (name) => (state.data && state.data.lists && state.data.lists[name]) || null;
+  const ymdToDate = (ymd) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+  const daysFromToday = (ymd) => { const d = ymdToDate(ymd); if (!d) return null; const t = ymdToDate(todayYmd()); return Math.round((d - t) / 86400000); };
+  const shortDate = (ymd) => { const d = ymdToDate(ymd); return d ? d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) : ''; };
+  const pendingRow = (list, row) => state.pending.some((c) => (c.type === 'list' || c.type === 'listClear') && c.list === list && c.row === row);
+  function urgencyOf(days) { return days == null ? '' : days < 0 ? 'Past' : days <= 3 ? 'Urgent' : days <= 14 ? 'Soon' : 'Upcoming'; }
+  function needScript(el) {
+    el.innerHTML = '<div class="card muted small">This screen needs the updated sheet script. Replace PlanTracker.gs in Apps Script with the new version, then Deploy → Manage deployments → Edit → New version.</div>';
+  }
+
+  function renderLists() {
+    renderTodos(); renderDates(); renderNotes();
+    const active = ($('.view.active') || {}).id || '';
+    const fabList = { 'view-todo': 'todo', 'view-dates': 'date', 'view-notes': 'note' }[active];
+    $('#fab').hidden = !fabList || !listItems(fabList);
+  }
+
+  function renderTodos() {
+    const items = listItems('todo'); const el = $('#todoList');
+    if (!items) { needScript(el); $('#todoKpis').hidden = true; return; }
+    $('#todoKpis').hidden = false;
+    const total = items.length, done = items.filter((t) => t.done).length;
+    const pct = total ? done / total : 0;
+    $('#todoTotal').textContent = total; $('#todoDone').textContent = done; $('#todoPending').textContent = total - done;
+    $('#todoPct').textContent = Math.round(pct * 100) + '%'; $('#todoBar').style.width = (pct * 100) + '%';
+    const f = state.todoFilter || 'open';
+    const pr = { High: 0, Medium: 1, Low: 2 };
+    const list = items.filter((t) => f === 'all' || (f === 'open' ? !t.done : t.done)).sort((a, b) =>
+      (a.done - b.done) || ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0) || ((pr[a.priority] ?? 3) - (pr[b.priority] ?? 3)));
+    el.innerHTML = list.length ? list.map((t) => {
+      const days = daysFromToday(t.due);
+      const due = t.due ? (days < 0 && !t.done ? '<span class="overdue">Overdue · ' + esc(shortDate(t.due)) + '</span>' : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : 'Due ' + esc(shortDate(t.due))) : '';
+      const status = t.status ? '<span class="pill st-' + esc(t.status.replace(/\s/g, '')) + '">' + esc(t.status) + '</span>' : '';
+      return '<li class="item todo ' + (t.done ? 'is-done' : '') + '" data-row="' + t.row + '">' +
+        '<input type="checkbox" class="todo-check" data-row="' + t.row + '" ' + (t.done ? 'checked' : '') + ' aria-label="Done">' +
+        '<button class="item-main" data-list="todo" data-row="' + t.row + '">' +
+          '<span class="item-title">' + esc(t.task) + (pendingRow('todo', t.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
+          '<span class="item-meta">' + (t.priority ? '<span class="prio prio-' + esc(t.priority) + '">● ' + esc(t.priority) + '</span>' : '') +
+            (t.category ? '<span>' + esc(t.category) + '</span>' : '') + (due ? '<span>' + due + '</span>' : '') + '</span>' +
+          (t.notes ? '<span class="item-note">' + esc(t.notes) + '</span>' : '') +
+        '</button>' + status + '</li>';
+    }).join('') : '<li class="card muted">' + (f === 'open' ? 'Nothing pending. 🎉' : 'No tasks here yet.') + '</li>';
+  }
+
+  function renderDates() {
+    const items = listItems('date'); const el = $('#dateList');
+    if (!items) { needScript(el); $('#dateKpis').hidden = true; return; }
+    $('#dateKpis').hidden = false;
+    const withDays = items.map((x) => Object.assign({}, x, { d: daysFromToday(x.date) }));
+    $('#dateUpcoming').textContent = withDays.filter((x) => x.d != null && x.d >= 0).length;
+    $('#dateWeek').textContent = withDays.filter((x) => x.d != null && x.d >= 0 && x.d <= 7).length;
+    $('#dateMonth').textContent = withDays.filter((x) => x.d != null && x.d >= 0 && x.d <= 30).length;
+    const upcoming = withDays.filter((x) => x.d == null || x.d >= 0).sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9));
+    const past = withDays.filter((x) => x.d != null && x.d < 0).sort((a, b) => b.d - a.d);
+    const card = (x) => {
+      const u = urgencyOf(x.d);
+      const big = x.d == null ? '–' : x.d === 0 ? 'Today' : x.d === 1 ? '1' : Math.abs(x.d);
+      const unit = x.d == null || x.d === 0 ? '' : x.d === 1 ? 'day' : x.d < 0 ? 'days ago' : 'days';
+      return '<li><button class="item date-item u-' + u + '" data-list="date" data-row="' + x.row + '">' +
+        '<span class="countdown"><b>' + big + '</b><small>' + unit + '</small></span>' +
+        '<span class="item-body"><span class="item-title">' + esc(x.event) + (pendingRow('date', x.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
+        '<span class="item-meta"><span>' + esc(shortDate(x.date)) + '</span>' + (x.category ? '<span>' + esc(x.category) + '</span>' : '') + '</span>' +
+        (x.notes ? '<span class="item-note">' + esc(x.notes) + '</span>' : '') + '</span>' +
+        (u ? '<span class="pill urg-' + u + '">' + u + '</span>' : '') + '</button></li>';
+    };
+    el.innerHTML = (upcoming.length ? upcoming.map(card).join('') : '<li class="card muted">No upcoming dates.</li>') +
+      (past.length ? '<li class="list-sep">Past</li>' + past.map(card).join('') : '');
+  }
+
+  function renderNotes() {
+    const items = listItems('note'); const el = $('#noteList');
+    if (!items) { needScript(el); return; }
+    const q = ($('#noteSearch').value || '').trim().toLowerCase();
+    const list = items.filter((n) => !q || [n.title, n.details, n.category].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => (b.pin - a.pin) || ((b.date || '') > (a.date || '') ? 1 : (b.date || '') < (a.date || '') ? -1 : 0));
+    el.innerHTML = list.length ? list.map((n) =>
+      '<li><button class="item note-item ' + (n.pin ? 'pinned' : '') + '" data-list="note" data-row="' + n.row + '">' +
+        '<span class="item-title">' + (n.pin ? '<span class="pin" aria-label="Pinned">📌</span>' : '') + esc(n.title) + (pendingRow('note', n.row) ? '<span class="pending-dot"></span>' : '') + '</span>' +
+        '<span class="item-meta">' + (n.category ? '<span class="tag">' + esc(n.category) + '</span>' : '') + (n.date ? '<span>' + esc(shortDate(n.date)) + '</span>' : '') + '</span>' +
+        (n.details ? '<span class="note-details">' + esc(n.details) + '</span>' : '') +
+      '</button></li>').join('') : '<li class="card muted">' + (q ? 'No notes match.' : 'No notes yet.') + '</li>';
+  }
+
+  /* Item editor */
+  function openItem(list, row) {
+    const sch = LIST_SCHEMA[list];
+    const items = listItems(list);
+    if (!items) return toast('Update the sheet script first');
+    let item = row != null ? items.find((x) => x.row === row) : null;
+    if (row == null) {
+      const used = new Set(items.map((x) => x.row));
+      let free = null;
+      for (let r = LIST_FIRST; r < LIST_FIRST + LIST_ROWS; r++) if (!used.has(r)) { free = r; break; }
+      if (free == null) return toast('This list is full (18 rows in the sheet)');
+      item = Object.assign({ row: free, _new: true }, sch.defaults());
+    }
+    state.itemEditing = { list, row: item.row, isNew: !!item._new, orig: item };
+    $('#itemTitle').textContent = (item._new ? 'New ' : 'Edit ') + sch.label;
+    $('#itemForm').innerHTML = sch.fields.map((f) => {
+      const v = item[f.k] ?? '';
+      if (f.type === 'select') return '<label>' + f.label + '<select name="' + f.k + '"><option value=""></option>' +
+        f.options.map((o) => '<option ' + (o === v ? 'selected' : '') + '>' + esc(o) + '</option>').join('') + '</select></label>';
+      if (f.type === 'seg') return '<div class="field"><span class="field-label">' + f.label + '</span><div class="seg item-seg" data-k="' + f.k + '">' +
+        f.options.map((o) => '<button type="button" data-v="' + esc(o) + '" class="' + (o === v ? 'on' : '') + '">' + esc(o) + '</button>').join('') + '</div></div>';
+      if (f.type === 'textarea') return '<label>' + f.label + '<textarea name="' + f.k + '" rows="' + (f.rows || 3) + '">' + esc(v) + '</textarea></label>';
+      if (f.type === 'check') return '<label class="check"><input type="checkbox" name="' + f.k + '" ' + (v ? 'checked' : '') + '> ' + f.label + '</label>';
+      return '<label>' + f.label + '<input name="' + f.k + '" type="' + (f.type === 'date' ? 'date' : 'text') + '" value="' + esc(v) + '"' + (f.required ? ' required' : '') + '></label>';
+    }).join('') +
+      '<div class="row-btns">' + (item._new ? '' : '<button class="btn danger" type="button" id="itemDelete">Delete</button>') +
+      '<button class="btn primary" type="submit">' + (item._new ? 'Add' : 'Save') + '</button></div>';
+    $('#itemBackdrop').hidden = false; $('#itemSheet').hidden = false; document.body.style.overflow = 'hidden';
+    if (item._new) setTimeout(() => $('#itemForm').elements[sch.fields[0].k].focus(), 50);
+  }
+  function closeItem() {
+    state.itemEditing = null; $('#itemBackdrop').hidden = true; $('#itemSheet').hidden = true; document.body.style.overflow = '';
+  }
+  function saveItem(e) {
+    e.preventDefault();
+    const ed = state.itemEditing; if (!ed) return;
+    const sch = LIST_SCHEMA[ed.list], form = $('#itemForm');
+    const next = {};
+    sch.fields.forEach((f) => {
+      if (f.type === 'seg') next[f.k] = $('.item-seg[data-k="' + f.k + '"] button.on', form)?.dataset.v || '';
+      else if (f.type === 'check') next[f.k] = form.elements[f.k].checked;
+      else next[f.k] = form.elements[f.k].value.trim();
+    });
+    if (!next[sch.title]) return toast('Please fill in the ' + sch.fields[0].label.toLowerCase());
+    if (ed.list === 'todo') { // keep the Done tick and Status in step
+      if (next.status === 'Completed') next.done = true;
+      else if (ed.orig.done && ed.orig.status === 'Completed' && next.status !== 'Completed') next.done = false;
+    }
+    const fields = {};
+    Object.keys(next).forEach((k) => { if (ed.isNew || (ed.orig[k] ?? '') !== next[k]) fields[k] = next[k]; });
+    if (ed.isNew) Object.assign(fields, sch.defaults(), next);
+    closeItem();
+    if (Object.keys(fields).length) { queue({ type: 'list', list: ed.list, row: ed.row, fields }); toast(ed.isNew ? 'Added' : 'Saved'); }
+  }
+  function deleteItem() {
+    const ed = state.itemEditing; if (!ed) return;
+    if (!confirm('Delete this ' + LIST_SCHEMA[ed.list].label + '? It will be removed from the sheet.')) return;
+    closeItem();
+    queue({ type: 'listClear', list: ed.list, row: ed.row }); toast('Deleted');
+  }
+
+  function bindLists() {
+    $('#todoList').addEventListener('change', (e) => {
+      if (!e.target.classList.contains('todo-check')) return;
+      const row = Number(e.target.dataset.row); const t = listItems('todo').find((x) => x.row === row);
+      const fields = { done: e.target.checked };
+      if (e.target.checked) fields.status = 'Completed';
+      else if (t && t.status === 'Completed') fields.status = 'In Progress';
+      queue({ type: 'list', list: 'todo', row, fields });
+    });
+    ['#todoList', '#dateList', '#noteList'].forEach((sel) => $(sel).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-list][data-row]'); if (b && b.tagName === 'BUTTON') openItem(b.dataset.list, Number(b.dataset.row));
+    }));
+    $$('#todoChips .chip').forEach((c) => c.addEventListener('click', () => {
+      state.todoFilter = c.dataset.filter; $$('#todoChips .chip').forEach((x) => x.classList.toggle('active', x === c)); renderTodos();
+    }));
+    $('#noteSearch').addEventListener('input', renderNotes);
+    $('#fab').addEventListener('click', () => openItem($('#fab').dataset.list, null));
+    $('#itemForm').addEventListener('submit', saveItem);
+    $('#itemForm').addEventListener('click', (e) => {
+      const sb = e.target.closest('.item-seg button');
+      if (sb) { $$('button', sb.parentElement).forEach((x) => x.classList.toggle('on', x === sb)); return; }
+      if (e.target.id === 'itemDelete') deleteItem();
+    });
+    $('#itemClose').addEventListener('click', closeItem);
+    $('#itemBackdrop').addEventListener('click', closeItem);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.itemEditing) closeItem(); });
+    $$('[data-goto]').forEach((b) => b.addEventListener('click', () => showView(b.dataset.goto)));
   }
 
   /* ---------- Fonts ---------- */
@@ -591,6 +844,7 @@
   bindFonts();
   $('#versionLabel').textContent = `Plan Tracker v${VERSION}`;
   bind();
+  bindLists();
   if (!state.config) { state.config = { demo: true }; }
   if (!state.data) state.data = isDemo() ? demoData() : null;
   render(); setStatus();

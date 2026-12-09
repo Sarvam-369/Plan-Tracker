@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=1.4.1">
+  <link rel="stylesheet" href="styles.css?v=1.5.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { const t = JSON.parse(localStorage.getItem('pt.theme')) || {}; const r = document.documentElement;
@@ -72,8 +72,58 @@
       <ol class="timeline" id="timeline"></ol>
     </section>
 
+    <!-- TO-DO -->
+    <section class="view" id="view-todo" aria-label="To-do list">
+      <div class="kpis" id="todoKpis">
+        <div class="kpi kpi-wide">
+          <div class="kpi-top"><span class="kpi-label">Completion</span><span class="kpi-value" id="todoPct">–</span></div>
+          <div class="bar"><div class="bar-fill" id="todoBar"></div></div>
+          <div class="kpi-sub"><span id="todoDone">0</span> of <span id="todoTotal">0</span> tasks done</div>
+        </div>
+        <div class="kpi"><span class="kpi-label">Pending</span><span class="kpi-value" id="todoPending">–</span><span class="kpi-sub">tasks</span></div>
+      </div>
+      <div class="section-head">
+        <h2 class="section-title">Tasks</h2>
+        <div class="chips" id="todoChips">
+          <button class="chip active" data-filter="open">Open</button>
+          <button class="chip" data-filter="done">Done</button>
+          <button class="chip" data-filter="all">All</button>
+        </div>
+      </div>
+      <ul class="items" id="todoList"></ul>
+    </section>
+
+    <!-- IMPORTANT DATES -->
+    <section class="view" id="view-dates" aria-label="Important dates">
+      <div class="kpis" id="dateKpis">
+        <div class="kpi"><span class="kpi-label">Upcoming</span><span class="kpi-value" id="dateUpcoming">–</span><span class="kpi-sub">dates</span></div>
+        <div class="kpi"><span class="kpi-label">This week</span><span class="kpi-value" id="dateWeek">–</span><span class="kpi-sub">next 7 days</span></div>
+        <div class="kpi"><span class="kpi-label">This month</span><span class="kpi-value" id="dateMonth">–</span><span class="kpi-sub">next 30 days</span></div>
+      </div>
+      <h2 class="section-title">Coming up</h2>
+      <ul class="items" id="dateList"></ul>
+    </section>
+
+    <!-- NOTES -->
+    <section class="view" id="view-notes" aria-label="Notes">
+      <div class="form"><input type="search" id="noteSearch" placeholder="Search notes" aria-label="Search notes" class="search"></div>
+      <h2 class="section-title">Notes</h2>
+      <ul class="items" id="noteList"></ul>
+    </section>
+
+    <!-- MORE -->
+    <section class="view" id="view-more" aria-label="More">
+      <h2 class="section-title">More</h2>
+      <div class="menu">
+        <button class="menu-item" data-goto="reflect"><span class="mi-ic">✍️</span><span><b>Reflect</b><small>End-of-day reflection</small></span><span class="chev">›</span></button>
+        <button class="menu-item" data-goto="stats"><span class="mi-ic">📊</span><span><b>Stats</b><small>Hours by category, status, history</small></span><span class="chev">›</span></button>
+        <button class="menu-item" data-goto="settings"><span class="mi-ic">⚙️</span><span><b>Settings</b><small>Theme, font, sheet connection, new day</small></span><span class="chev">›</span></button>
+      </div>
+    </section>
+
     <!-- REFLECT -->
     <section class="view" id="view-reflect" aria-label="Reflection">
+      <button class="back" data-goto="more">‹ More</button>
       <h2 class="section-title">End-of-day reflection</h2>
       <form class="card form" id="reflectForm" autocomplete="off">
         <label>Biggest win<textarea name="win" rows="2"></textarea></label>
@@ -92,6 +142,7 @@
 
     <!-- STATS -->
     <section class="view" id="view-stats" aria-label="Stats">
+      <button class="back" data-goto="more">‹ More</button>
       <h2 class="section-title">Hours by category</h2>
       <div class="card" id="catStats"></div>
       <h2 class="section-title">Status breakdown</h2>
@@ -102,6 +153,7 @@
 
     <!-- SETTINGS -->
     <section class="view" id="view-settings" aria-label="Settings">
+      <button class="back" data-goto="more">‹ More</button>
       <h2 class="section-title">Appearance</h2>
       <div class="card form">
         <div class="field">
@@ -144,10 +196,24 @@
 
   <nav class="tabbar" aria-label="Sections">
     <button class="tab active" data-view="today"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.4 3.6 2.1-.8 1.3L11 13V7h2v5.4z"/></svg><span>Today</span></button>
-    <button class="tab" data-view="reflect"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25zm17.7-10.2a1 1 0 0 0 0-1.42l-2.33-2.33a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg><span>Reflect</span></button>
-    <button class="tab" data-view="stats"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 20h4V10H4v10zm6 0h4V4h-4v16zm6 0h4v-7h-4v7z"/></svg><span>Stats</span></button>
-    <button class="tab" data-view="settings"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4L10.7 6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.7 1.7 1l.3 2.7h4l.3-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.4-2.1-1.6zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Settings</span></button>
+    <button class="tab" data-view="todo"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-8.6 13.4L6 12l1.4-1.4 3 3 6.2-6.2L18 8.8l-7.6 7.6z"/></svg><span>To-Do</span></button>
+    <button class="tab" data-view="dates"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10zm2 2v3h3v-3H7z"/></svg><span>Dates</span></button>
+    <button class="tab" data-view="notes"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 7V3.5L18.5 9H13zM8 13h8v2H8v-2zm0 4h5v2H8v-2z"/></svg><span>Notes</span></button>
+    <button class="tab" data-view="more"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><span>More</span></button>
   </nav>
+
+  <button class="fab" id="fab" aria-label="Add" hidden><svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></button>
+
+  <!-- List item editor -->
+  <div class="sheet-backdrop" id="itemBackdrop" hidden></div>
+  <div class="sheet" id="itemSheet" role="dialog" aria-modal="true" aria-labelledby="itemTitle" hidden>
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h3 id="itemTitle">Edit</h3>
+      <button class="icon-btn" id="itemClose" aria-label="Close">✕</button>
+    </div>
+    <form class="form" id="itemForm" autocomplete="off"></form>
+  </div>
 
   <!-- Block editor bottom sheet -->
   <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
@@ -191,6 +257,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1.4.1"></script>
+  <script src="app.js?v=1.5.0"></script>
 </body>
 </html>

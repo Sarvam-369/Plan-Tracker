@@ -1,7 +1,7 @@
 # Plan Tracker
 
 A mobile-friendly PWA for the "24-hour plan vs. actual schedule & focus tracker" Google Sheet.
-View and edit time blocks, top-3 priorities and the end-of-day reflection; edits sync back to the sheet.
+View and edit time blocks, top-3 priorities, the end-of-day reflection, the To-Do List, Important Dates and Notes tabs; edits sync back to the sheet.
 
 - **No build step.** Plain HTML, CSS and JS. Host the folder on any static host (GitHub Pages works).
 - **Backend:** a small Google Apps Script web app bound to the sheet (`apps-script/PlanTracker.gs`). Requests carry a shared token.

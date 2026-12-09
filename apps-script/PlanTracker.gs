@@ -27,6 +27,17 @@ const PlanTracker = (() => {
   // Columns (1-based): B time, C category, D planned, E actual, F status, G focus, H alignment (formula), I notes
   const COL = { time: 2, category: 3, planned: 4, actual: 5, status: 6, focus: 7, alignment: 8, notes: 9 };
 
+  // Extra tabs. Data rows 8-25 (the tabs' formulas cover exactly these rows).
+  const LIST_FIRST = 8, LIST_ROWS = 18;
+  const LISTS = {
+    todo: { sheet: 'To-Do List', key: 'task', bools: ['done'], dates: ['due'], readonly: [],
+      cols: { done: 2, task: 3, category: 4, priority: 5, due: 6, status: 7, notes: 8 } },
+    date: { sheet: 'Important Dates', key: 'event', bools: [], dates: ['date'], readonly: ['days', 'urgency'],
+      cols: { event: 2, date: 3, days: 4, category: 5, urgency: 6, notes: 7 } },
+    note: { sheet: 'Notes', key: 'title', bools: ['pin'], dates: ['date'], readonly: [],
+      cols: { date: 2, title: 3, category: 4, pin: 5, details: 6 } },
+  };
+
   function handlePost(e) {
     let body = {};
     try { body = JSON.parse(e.postData.contents || '{}'); } catch (err) { return json_({ ok: false, error: 'Bad JSON' }); }
@@ -82,7 +93,36 @@ const PlanTracker = (() => {
     const ref = sh.getRange('L11:L15').getDisplayValues().map(function (r) { return r[0]; });
     const reflection = {};
     REFLECTION_KEYS.forEach(function (k, i) { reflection[k] = ref[i]; });
-    return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, updatedAt: new Date().toISOString() };
+    const lists = {};
+    Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name, tz); });
+    return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, lists: lists, updatedAt: new Date().toISOString() };
+  }
+
+  function listSheet_(name) {
+    const cfg = LISTS[name];
+    if (!cfg) throw new Error('Unknown list');
+    return SpreadsheetApp.getActive().getSheetByName(cfg.sheet);
+  }
+
+  function readList_(name, tz) {
+    const cfg = LISTS[name], sh = listSheet_(name);
+    if (!sh) return null; // tab missing: the app hides that screen
+    const fields = Object.keys(cfg.cols);
+    const width = Math.max.apply(null, fields.map(function (f) { return cfg.cols[f]; })) - 1;
+    const range = sh.getRange(LIST_FIRST, 2, LIST_ROWS, width);
+    const vals = range.getValues(), disp = range.getDisplayValues();
+    const items = [];
+    vals.forEach(function (r, i) {
+      const item = { row: LIST_FIRST + i };
+      fields.forEach(function (f) {
+        const c = cfg.cols[f] - 2, v = r[c];
+        if (cfg.bools.indexOf(f) >= 0) item[f] = v === true;
+        else if (cfg.dates.indexOf(f) >= 0) item[f] = v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(disp[i][c] || '');
+        else item[f] = disp[i][c];
+      });
+      if (String(item[cfg.key] || '').trim() !== '') items.push(item);
+    });
+    return items;
   }
 
   function apply_(c) {
@@ -110,7 +150,37 @@ const PlanTracker = (() => {
       sh.getRange(11 + i, 12).setValue(String(c.value));
     } else if (c.type === 'date') {
       setDate_(sh, c.value);
+    } else if (c.type === 'list' || c.type === 'listClear') {
+      applyList_(c);
     }
+  }
+
+  function toDate_(ymd) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : '';
+  }
+
+  function applyList_(c) {
+    const cfg = LISTS[c.list], sh = listSheet_(c.list);
+    if (!sh) throw new Error('Tab for ' + c.list + ' not found');
+    const row = Number(c.row);
+    if (!(row >= LIST_FIRST && row < LIST_FIRST + LIST_ROWS)) throw new Error('That list is full (18 rows)');
+    if (c.type === 'listClear') {
+      Object.keys(cfg.cols).forEach(function (f) {
+        if (cfg.readonly.indexOf(f) >= 0) return;               // keep formulas
+        const cell = sh.getRange(row, cfg.cols[f]);
+        if (cfg.bools.indexOf(f) >= 0) cell.setValue(false); else cell.clearContent();
+      });
+      return;
+    }
+    Object.keys(c.fields || {}).forEach(function (f) {
+      if (!cfg.cols[f] || cfg.readonly.indexOf(f) >= 0) return;
+      let v = c.fields[f];
+      if (cfg.bools.indexOf(f) >= 0) v = !!v;
+      else if (cfg.dates.indexOf(f) >= 0) v = toDate_(v);
+      else v = String(v == null ? '' : v);
+      sh.getRange(row, cfg.cols[f]).setValue(v);
+    });
   }
 
   function setDate_(sh, ymd) {
