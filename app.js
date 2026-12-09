@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -512,15 +512,11 @@
 
   /* ---------- Fonts ---------- */
   // [id, label, Google Fonts family (null = phone's own font)]
-  const FONTS = [
-    ['system', 'System', null], ['poppins', 'Poppins', 'Poppins'], ['inter', 'Inter', 'Inter'],
-    ['jakarta', 'Jakarta Sans', 'Plus Jakarta Sans'], ['nunito', 'Nunito', 'Nunito'], ['outfit', 'Outfit', 'Outfit'],
-    ['dmsans', 'DM Sans', 'DM Sans'], ['manrope', 'Manrope', 'Manrope'],
-  ];
+  const FONTS = [['nunito', 'Nunito', 'Nunito'], ['poppins', 'Poppins', 'Poppins'], ['inter', 'Inter', 'Inter']];
   const fontUrl = (families) => 'https://fonts.googleapis.com/css2?' +
     families.map((f) => 'family=' + encodeURIComponent(f) + ':wght@400;500;600;700').join('&') + '&display=swap';
   function applyFont(id) {
-    const f = FONTS.find((x) => x[0] === id) || FONTS[0];
+    const f = FONTS.find((x) => x[0] === id) || FONTS[0]; // Nunito by default
     const r = document.documentElement;
     let link = document.getElementById('fontCss');
     if (f[2]) {
@@ -546,13 +542,13 @@
   function bindFonts() {
     $('#fontPicker').innerHTML = FONTS.map(([id, name, fam]) =>
       '<button type="button" class="fontopt" role="radio" data-v="' + id + '" style="font-family:' +
-      (fam ? '&quot;' + fam + '&quot;, ' : '') + 'system-ui, sans-serif"><b>Aa 12:30</b><span>' + name + '</span></button>').join('');
+      (fam ? '&quot;' + fam + '&quot;, ' : '') + 'system-ui, sans-serif"><b>Aa</b><span>' + name + '</span></button>').join('');
     $('#fontPicker').addEventListener('click', (e) => {
       const b = e.target.closest('.fontopt'); if (!b) return;
       const f = FONTS.find((x) => x[0] === b.dataset.v);
       const t = Object.assign(currentTheme(), { font: f[0], fontFamily: f[2] }); save(LS.theme, t); applyFont(f[0]);
     });
-    applyFont(currentTheme().font || 'system');
+    applyFont(currentTheme().font || 'nunito');
   }
 
   /* ---------- Theme ---------- */

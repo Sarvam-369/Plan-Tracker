@@ -238,8 +238,8 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
 .swatch.on { border-color: var(--brand); background: var(--brand-soft); }
 
 /* Font picker */
-.fontopts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.fontopt { border: 2px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px 12px; text-align: left; color: var(--text); display: grid; gap: 2px; }
-.fontopt b { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.fontopts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fontopt { border: 2px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px 6px 8px; text-align: center; color: var(--text); display: grid; gap: 2px; }
+.fontopt b { font-size: 26px; font-weight: 700; line-height: 1.1; }
 .fontopt span { font-size: 13px; font-weight: 500; color: var(--muted); }
 .fontopt.on { border-color: var(--brand); background: var(--brand-soft); }
