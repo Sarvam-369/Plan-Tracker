@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.7.0';
+  const VERSION = '1.8.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -21,7 +21,7 @@
     const v = state.data && state.data.options && state.data.options[key];
     return Array.isArray(v) && v.length ? v : fallback;
   };
-  const blockCats = () => opt('blockCategories', CATS);
+  const blockCats = () => opt('blockCategories', CATS); // also edited via the category manager
   const blockStatuses = () => opt('blockStatuses', STATUSES);
   const REFLECT_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
 
@@ -195,6 +195,12 @@
       d.reflection[c.key] = c.value;
     } else if (c.type === 'date') {
       d.date = c.value;
+    } else if (c.type === 'category') {
+      d.options = d.options || {};
+      const key = CAT_KEY[c.scope];
+      let arr = (Array.isArray(d.options[key]) && d.options[key].length ? d.options[key] : catFallback(c.scope)).filter((x) => x !== c.value);
+      if (c.op === 'add') arr = arr.concat([c.value]);
+      d.options[key] = arr;
     } else if ((c.type === 'list' || c.type === 'listClear') && d.lists && d.lists[c.list]) {
       const arr = d.lists[c.list];
       const i = arr.findIndex((x) => x.row === c.row);
@@ -398,9 +404,7 @@
     state.editing = i;
     const f = $('#blockForm');
     $('#sheetTitle').textContent = b.time.replace(' - ', ' – ');
-    const cats = blockCats().slice(); if (b.category && !cats.includes(b.category)) cats.push(b.category);
-    f.elements.category.innerHTML = '<option value="">—</option>' + cats.map((c) => '<option>' + esc(c) + '</option>').join('');
-    f.elements.category.value = b.category || '';
+    $('#blockCatBox').innerHTML = catBoxHTML('block', b.category || '');
     $('#statusSeg').innerHTML = blockStatuses().map((st) => '<button type="button" data-v="' + esc(st) + '">' + esc(STATUS_LABEL[st] || st) + '</button>').join('');
     f.elements.planned.value = b.planned || '';
     f.elements.actual.value = b.actual || '';
@@ -729,6 +733,7 @@
       const v = item[f0.k] ?? '';
       const f = Object.assign({}, f0);
       if (f.opt) { f.options = opt(f.opt, f.options).slice(); if (v && !f.options.includes(v)) f.options.push(v); }
+      if (f.k === 'category') return catBoxHTML(list, v);
       if (f.type === 'select') return '<label>' + f.label + '<select name="' + f.k + '"><option value=""></option>' +
         f.options.map((o) => '<option ' + (o === v ? 'selected' : '') + '>' + esc(o) + '</option>').join('') + '</select></label>';
       if (f.type === 'seg') return '<div class="field"><span class="field-label">' + f.label + '</span><div class="seg item-seg" data-k="' + f.k + '">' +
@@ -814,6 +819,64 @@
     $$('[data-goto]').forEach((b) => b.addEventListener('click', () => showView(b.dataset.goto)));
   }
 
+  /* ---------- Category manager (add with "+ Custom", delete with ×) ---------- */
+  const CAT_KEY = { block: 'blockCategories', todo: 'todoCategories', date: 'dateCategories', note: 'noteCategories' };
+  function catFallback(scope) {
+    if (scope === 'block') return CATS;
+    const f = LIST_SCHEMA[scope].fields.find((x) => x.k === 'category');
+    return f ? f.options : [];
+  }
+  const catList = (scope) => opt(CAT_KEY[scope], catFallback(scope));
+  function catUsage(scope, value) {
+    const items = scope === 'block' ? (state.data.blocks || []) : (listItems(scope) || []);
+    return items.filter((x) => x.category === value).length;
+  }
+  function catBoxHTML(scope, selected) {
+    const cats = catList(scope).slice();
+    if (selected && !cats.includes(selected)) cats.push(selected);
+    return '<div class="field catbox" data-scope="' + scope + '">' +
+      '<div class="cat-head"><span class="field-label">Category</span><button type="button" class="linkbtn" data-cat-add>+ Custom</button></div>' +
+      '<div class="cat-add" hidden><input type="text" maxlength="40" placeholder="New category name" aria-label="New category name"><button type="button" class="btn primary sm" data-cat-save>Add</button></div>' +
+      '<select name="category"><option value="">—</option>' + cats.map((c) => '<option ' + (c === selected ? 'selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
+      '<div class="catchips">' + catList(scope).map((c) => '<span class="catchip">' + esc(c) +
+        '<button type="button" data-cat-del="' + esc(c) + '" aria-label="Delete ' + esc(c) + '">×</button></span>').join('') + '</div></div>';
+  }
+  function refreshCatBox(box, selected) {
+    const tmp = document.createElement('div'); tmp.innerHTML = catBoxHTML(box.dataset.scope, selected);
+    box.replaceWith(tmp.firstChild);
+  }
+  function bindCategories() {
+    document.addEventListener('click', (e) => {
+      const box = e.target.closest('.catbox'); if (!box) return;
+      const scope = box.dataset.scope, sel = $('select[name=category]', box);
+      if (e.target.closest('[data-cat-add]')) {
+        const row = $('.cat-add', box); row.hidden = !row.hidden; if (!row.hidden) $('input', row).focus(); return;
+      }
+      if (e.target.closest('[data-cat-save]')) return addCat(box);
+      const del = e.target.closest('[data-cat-del]');
+      if (del) {
+        const v = del.dataset.catDel, used = catUsage(scope, v);
+        if (catList(scope).length <= 1) return toast('Keep at least one category');
+        if (used) return toast('"' + v + '" is used by ' + used + (used === 1 ? ' item' : ' items') + '. Change those first.');
+        if (!confirm('Delete category "' + v + '"? It is removed from the sheet\'s list too.')) return;
+        const keep = sel.value === v ? '' : sel.value;
+        queue({ type: 'category', scope, op: 'remove', value: v });
+        refreshCatBox(box, keep); toast('Category deleted');
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.closest('.cat-add')) { e.preventDefault(); addCat(e.target.closest('.catbox')); }
+    });
+  }
+  function addCat(box) {
+    const scope = box.dataset.scope, input = $('.cat-add input', box), v = input.value.trim();
+    if (!v) return input.focus();
+    if (catList(scope).some((c) => c.toLowerCase() === v.toLowerCase())) return toast('That category already exists');
+    if (scope !== 'block' && catList(scope).length >= 18) return toast('The sheet has room for 18 categories');
+    queue({ type: 'category', scope, op: 'add', value: v });
+    refreshCatBox(box, v); toast('Category added');
+  }
+
   /* ---------- Fonts ---------- */
   // [id, label, Google Fonts family (null = phone's own font)]
   const FONTS = [['nunito', 'Nunito', 'Nunito'], ['poppins', 'Poppins', 'Poppins'], ['inter', 'Inter', 'Inter']];
@@ -896,6 +959,7 @@
   $('#versionLabel').textContent = `Plan Tracker v${VERSION}`;
   bind();
   bindLists();
+  bindCategories();
   if (!state.config) { state.config = { demo: true }; }
   if (!state.data) state.data = isDemo() ? demoData() : null;
   render(); setStatus();

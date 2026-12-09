@@ -304,3 +304,15 @@ main { padding-bottom: calc(150px + var(--safe-b)); }
 .status-seg { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); }
 .status-seg button { font-size: 13px; padding: 10px 2px; }
 .cat-other { --cat: var(--brand); }
+
+/* Category manager */
+.catbox { gap: 8px; }
+.cat-head { display: flex; justify-content: space-between; align-items: center; }
+.linkbtn { border: 0; background: none; color: var(--brand); font-weight: 650; font-size: 14px; padding: 4px 0; }
+.cat-add { display: flex; gap: 8px; }
+.cat-add input { flex: 1; min-width: 0; }
+.btn.sm { padding: 8px 14px; font-size: 14px; flex: none; }
+.catchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.catchip { display: inline-flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 99px; padding: 3px 4px 3px 10px; font-size: 13px; font-weight: 600; color: var(--text); }
+.catchip button { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; width: 22px; height: 22px; border-radius: 50%; }
+.catchip button:active { background: var(--bad-soft); color: var(--bad); }

@@ -174,6 +174,8 @@ const PlanTracker = (() => {
       setDate_(sh, c.value);
     } else if (c.type === 'list' || c.type === 'listClear') {
       applyList_(c);
+    } else if (c.type === 'category') {
+      applyCategory_(c);
     }
   }
 
@@ -203,6 +205,33 @@ const PlanTracker = (() => {
       else v = String(v == null ? '' : v);
       sh.getRange(row, cfg.cols[f]).setValue(v);
     });
+  }
+
+  // Category lists: Daily schedule uses a dropdown rule on C10:C33; the other tabs keep
+  // their categories in a column (To-Do J, Important Dates I, Notes H, rows 8-25).
+  const CAT_COL = { todo: 10, date: 9, note: 8 };
+  function applyCategory_(c) {
+    const value = String(c.value || '').trim();
+    if (!value) throw new Error('Empty category');
+    if (c.scope === 'block') {
+      const sh = sheet_();
+      let list = dropdown_(sh.getRange(FIRST_ROW, COL.category)) || CATEGORIES.slice();
+      list = list.filter(function (x) { return x !== value; });
+      if (c.op === 'add') list.push(value);
+      if (!list.length) throw new Error('Keep at least one category');
+      const rule = SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
+      sh.getRange(FIRST_ROW, COL.category, BLOCKS, 1).setDataValidation(rule);
+      return;
+    }
+    const col = CAT_COL[c.scope], sh = listSheet_(c.scope);
+    if (!col || !sh) throw new Error('Unknown category list');
+    const range = sh.getRange(LIST_FIRST, col, LIST_ROWS, 1);
+    let list = range.getDisplayValues().map(function (r) { return r[0]; }).filter(function (x) { return String(x).trim() !== '' && x !== value; });
+    if (c.op === 'add') list.push(value);
+    if (list.length > LIST_ROWS) throw new Error('Category list is full (18)');
+    const out = [];
+    for (let i = 0; i < LIST_ROWS; i++) out.push([list[i] || '']);
+    range.setValues(out);
   }
 
   function setDate_(sh, ymd) {

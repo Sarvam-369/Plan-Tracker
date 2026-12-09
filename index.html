@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=1.7.0">
+  <link rel="stylesheet" href="styles.css?v=1.8.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { const t = JSON.parse(localStorage.getItem('pt.theme')) || {}; const r = document.documentElement;
@@ -213,13 +213,7 @@
       <button class="icon-btn" id="sheetClose" aria-label="Close">✕</button>
     </div>
     <form class="form" id="blockForm" autocomplete="off">
-      <label>Category
-        <select name="category">
-          <option value="">—</option>
-          <option>Deep Work</option><option>Shallow Work</option><option>Meetings</option>
-          <option>Health &amp; Fitness</option><option>Rest &amp; Sleep</option><option>Personal</option><option>Learning</option>
-        </select>
-      </label>
+      <div id="blockCatBox"></div>
       <label>Planned task<input name="planned" type="text"></label>
       <label>Actual task done<input name="actual" type="text"></label>
       <div class="field">
@@ -241,6 +235,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=1.7.0"></script>
+  <script src="app.js?v=1.8.0"></script>
 </body>
 </html>
