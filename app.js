@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.8.0';
+  const VERSION = '1.8.1';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -837,7 +837,7 @@
     return '<div class="field catbox" data-scope="' + scope + '">' +
       '<div class="cat-head"><span class="field-label">Category</span><button type="button" class="linkbtn" data-cat-add>+ Custom</button></div>' +
       '<div class="cat-add" hidden><input type="text" maxlength="40" placeholder="New category name" aria-label="New category name"><button type="button" class="btn primary sm" data-cat-save>Add</button></div>' +
-      '<select name="category"><option value="">—</option>' + cats.map((c) => '<option ' + (c === selected ? 'selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
+      '<select name="category">' + (selected ? '' : '<option value="" disabled hidden selected>Choose a category</option>') + cats.map((c) => '<option ' + (c === selected ? 'selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
       '<div class="catchips">' + catList(scope).map((c) => '<span class="catchip">' + esc(c) +
         '<button type="button" data-cat-del="' + esc(c) + '" aria-label="Delete ' + esc(c) + '">×</button></span>').join('') + '</div></div>';
   }
