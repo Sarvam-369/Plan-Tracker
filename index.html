@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c6780">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Plan Tracker">
+  <title>Plan Tracker</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <button class="icon-btn" id="prevDayHint" aria-label="Change date" title="Change date">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z"/></svg>
+      </button>
+      <div class="title-wrap">
+        <div class="eyebrow">Plan vs. actual</div>
+        <h1 id="dateLabel">Loading…</h1>
+      </div>
+      <button class="icon-btn" id="syncBtn" aria-label="Sync now" title="Sync now">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 4V1L8 5l4 4V6a6 6 0 0 1 6 6 6 6 0 0 1-.7 2.8l1.46 1.46A8 8 0 0 0 20 12a8 8 0 0 0-8-8zm0 14a6 6 0 0 1-6-6c0-1 .25-1.96.7-2.8L5.24 7.74A8 8 0 0 0 4 12a8 8 0 0 0 8 8v3l4-4-4-4v3z"/></svg>
+      </button>
+    </div>
+    <div class="sync-status" id="syncStatus" role="status" aria-live="polite"></div>
+  </header>
+
+  <main id="main">
+    <!-- TODAY -->
+    <section class="view active" id="view-today" aria-label="Today">
+      <div class="kpis">
+        <div class="kpi kpi-wide">
+          <div class="kpi-top"><span class="kpi-label">Plan adherence</span><span class="kpi-value" id="kpiAdherence">–</span></div>
+          <div class="bar"><div class="bar-fill" id="kpiBar"></div></div>
+          <div class="kpi-sub">% of logged blocks completed</div>
+        </div>
+        <div class="kpi"><span class="kpi-label">Avg focus</span><span class="kpi-value" id="kpiFocus">–</span><span class="kpi-sub">out of 5</span></div>
+        <div class="kpi"><span class="kpi-label">Deep work</span><span class="kpi-value" id="kpiDeep">–</span><span class="kpi-sub">hours planned</span></div>
+        <div class="kpi"><span class="kpi-label">Completed</span><span class="kpi-value" id="kpiDone">–</span><span class="kpi-sub">blocks</span></div>
+      </div>
+
+      <h2 class="section-title">Today's top 3</h2>
+      <ul class="priorities" id="priorities"></ul>
+
+      <div class="section-head">
+        <h2 class="section-title">Schedule</h2>
+        <div class="chips" id="filterChips" role="tablist" aria-label="Filter blocks">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="open">To log</button>
+          <button class="chip" data-filter="awake">Awake</button>
+        </div>
+      </div>
+      <ol class="timeline" id="timeline"></ol>
+    </section>
+
+    <!-- REFLECT -->
+    <section class="view" id="view-reflect" aria-label="Reflection">
+      <h2 class="section-title">End-of-day reflection</h2>
+      <form class="card form" id="reflectForm" autocomplete="off">
+        <label>Biggest win<textarea name="win" rows="2"></textarea></label>
+        <label>Main distraction<textarea name="distraction" rows="2"></textarea></label>
+        <label>Plan vs. actual gap<textarea name="gap" rows="2"></textarea></label>
+        <label>Tomorrow's fix<textarea name="fix" rows="2"></textarea></label>
+        <div class="field">
+          <span class="field-label">Energy level</span>
+          <div class="seg" id="energySeg" role="radiogroup" aria-label="Energy level">
+            <button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button>
+          </div>
+        </div>
+      </form>
+      <p class="hint">Changes save automatically.</p>
+    </section>
+
+    <!-- STATS -->
+    <section class="view" id="view-stats" aria-label="Stats">
+      <h2 class="section-title">Hours by category</h2>
+      <div class="card" id="catStats"></div>
+      <h2 class="section-title">Status breakdown</h2>
+      <div class="card" id="statusStats"></div>
+      <h2 class="section-title">History</h2>
+      <div class="card" id="historyStats"><p class="muted">Past days appear here after you start a new day.</p></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="view-settings" aria-label="Settings">
+      <h2 class="section-title">Connect your sheet</h2>
+      <form class="card form" id="settingsForm" autocomplete="off">
+        <label>Apps Script web app URL<input name="url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" required></label>
+        <label>Access token<input name="token" type="password" placeholder="The TOKEN from Code.gs" required></label>
+        <div class="row-btns">
+          <button class="btn primary" type="submit">Save &amp; connect</button>
+          <button class="btn ghost" type="button" id="demoBtn">Use demo data</button>
+        </div>
+        <p class="hint" id="settingsMsg"></p>
+      </form>
+
+      <h2 class="section-title">Start a new day</h2>
+      <div class="card form">
+        <p class="muted small">Saves today into the <b>History</b> tab, then clears actual tasks, status, focus, notes, priority ticks and reflection. Planned tasks stay as tomorrow's template unless you untick the box.</p>
+        <label>New date<input type="date" id="newDayDate"></label>
+        <label class="check"><input type="checkbox" id="keepPlan" checked> Keep planned tasks</label>
+        <button class="btn primary" type="button" id="newDayBtn">Archive &amp; start new day</button>
+      </div>
+      <p class="hint center" id="versionLabel"></p>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button class="tab active" data-view="today"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.4 3.6 2.1-.8 1.3L11 13V7h2v5.4z"/></svg><span>Today</span></button>
+    <button class="tab" data-view="reflect"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25zm17.7-10.2a1 1 0 0 0 0-1.42l-2.33-2.33a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg><span>Reflect</span></button>
+    <button class="tab" data-view="stats"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 20h4V10H4v10zm6 0h4V4h-4v16zm6 0h4v-7h-4v7z"/></svg><span>Stats</span></button>
+    <button class="tab" data-view="settings"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4L10.7 6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.7 1.7 1l.3 2.7h4l.3-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.4-2.1-1.6zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Settings</span></button>
+  </nav>
+
+  <!-- Block editor bottom sheet -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <div class="sheet" id="blockSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h3 id="sheetTitle">00:00 – 01:00</h3>
+      <button class="icon-btn" id="sheetClose" aria-label="Close">✕</button>
+    </div>
+    <form class="form" id="blockForm" autocomplete="off">
+      <label>Category
+        <select name="category">
+          <option value="">—</option>
+          <option>Deep Work</option><option>Shallow Work</option><option>Meetings</option>
+          <option>Health &amp; Fitness</option><option>Rest &amp; Sleep</option><option>Personal</option><option>Learning</option>
+        </select>
+      </label>
+      <label>Planned task<input name="planned" type="text"></label>
+      <label>Actual task done<input name="actual" type="text"></label>
+      <div class="field">
+        <span class="field-label">Status</span>
+        <div class="seg status-seg" id="statusSeg" role="radiogroup" aria-label="Status">
+          <button type="button" data-v="Completed">Done</button>
+          <button type="button" data-v="Partial">Partial</button>
+          <button type="button" data-v="Rescheduled">Moved</button>
+          <button type="button" data-v="Skipped">Skipped</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label">Focus</span>
+        <div class="seg" id="focusSeg" role="radiogroup" aria-label="Focus">
+          <button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button>
+        </div>
+      </div>
+      <label>Reflection notes<textarea name="notes" rows="2"></textarea></label>
+      <div class="row-btns">
+        <button class="btn ghost" type="button" id="copyPlanBtn">Same as planned</button>
+        <button class="btn primary" type="submit">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

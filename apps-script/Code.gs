@@ -1,0 +1,174 @@
+/**
+ * Plan Tracker – sync backend for the PWA.
+ *
+ * Setup (once):
+ *  1. Open your sheet > Extensions > Apps Script.
+ *  2. Replace everything in Code.gs with this file and set TOKEN below.
+ *  3. Deploy > New deployment > type "Web app".
+ *     Execute as: Me. Who has access: Anyone.
+ *  4. Copy the Web app URL and paste it, with TOKEN, into the app's Settings.
+ *
+ * The app only talks to this script, and every request must carry TOKEN.
+ */
+const TOKEN = 'CHANGE-ME';
+
+const SHEET_NAME = 'Daily schedule';
+const HISTORY_NAME = 'History';
+const FIRST_ROW = 10;          // 00:00 block
+const BLOCKS = 24;
+const REFLECTION_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
+const CATEGORIES = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
+const STATUSES = ['Completed', 'Partial', 'Rescheduled', 'Skipped'];
+
+// Columns (1-based): B time, C category, D planned, E actual, F status, G focus, H alignment (formula), I notes
+const COL = { time: 2, category: 3, planned: 4, actual: 5, status: 6, focus: 7, alignment: 8, notes: 9 };
+
+function doGet(e) {
+  return handle_(e.parameter || {});
+}
+
+function doPost(e) {
+  let body = {};
+  try { body = JSON.parse(e.postData.contents || '{}'); } catch (err) { return json_({ ok: false, error: 'Bad JSON' }); }
+  return handle_(body);
+}
+
+function handle_(req) {
+  if (TOKEN === 'CHANGE-ME' || req.token !== TOKEN) return json_({ ok: false, error: 'Unauthorized' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const action = req.action || 'get';
+    if (action === 'get') return json_({ ok: true, data: read_() });
+    if (action === 'update') {
+      (req.changes || []).forEach(apply_);
+      SpreadsheetApp.flush();
+      return json_({ ok: true, data: read_() });
+    }
+    if (action === 'newDay') {
+      newDay_(req.date, !!req.keepPlan);
+      SpreadsheetApp.flush();
+      return json_({ ok: true, data: read_() });
+    }
+    if (action === 'history') return json_({ ok: true, history: history_() });
+    return json_({ ok: false, error: 'Unknown action' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function sheet_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
+  if (!sh) throw new Error('Tab "' + SHEET_NAME + '" not found');
+  return sh;
+}
+
+function read_() {
+  const sh = sheet_();
+  const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+  const dateVal = sh.getRange('C3').getValue();
+  const date = dateVal instanceof Date ? Utilities.formatDate(dateVal, tz, 'yyyy-MM-dd') : String(dateVal || '');
+  const rows = sh.getRange(FIRST_ROW, 2, BLOCKS, 8).getDisplayValues();
+  const blocks = rows.map(function (r, i) {
+    return {
+      index: i, time: r[0], category: r[1], planned: r[2], actual: r[3],
+      status: r[4], focus: r[5] === '' ? null : Number(r[5]), alignment: r[6], notes: r[7]
+    };
+  });
+  const pr = sh.getRange('K6:L8').getValues();
+  const priorities = pr.map(function (r) { return { done: r[0] === true, text: String(r[1] || '') }; });
+  const ref = sh.getRange('L11:L15').getDisplayValues().map(function (r) { return r[0]; });
+  const reflection = {};
+  REFLECTION_KEYS.forEach(function (k, i) { reflection[k] = ref[i]; });
+  return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, updatedAt: new Date().toISOString() };
+}
+
+function apply_(c) {
+  const sh = sheet_();
+  if (c.type === 'block') {
+    const i = Number(c.index);
+    if (!(i >= 0 && i < BLOCKS)) throw new Error('Bad block index');
+    const row = FIRST_ROW + i;
+    Object.keys(c.fields || {}).forEach(function (f) {
+      let v = c.fields[f];
+      if (f === 'alignment' || f === 'time' || !COL[f]) return; // alignment is a formula; time is fixed
+      if (f === 'category' && v !== '' && CATEGORIES.indexOf(v) < 0) throw new Error('Bad category');
+      if (f === 'status' && v !== '' && STATUSES.indexOf(v) < 0) throw new Error('Bad status');
+      if (f === 'focus') v = (v === null || v === '') ? '' : Math.max(1, Math.min(5, Math.round(Number(v))));
+      sh.getRange(row, COL[f]).setValue(v);
+    });
+  } else if (c.type === 'priority') {
+    const i = Number(c.index);
+    if (!(i >= 0 && i < 3)) throw new Error('Bad priority index');
+    if ('done' in c) sh.getRange(6 + i, 11).setValue(!!c.done);
+    if ('text' in c) sh.getRange(6 + i, 12).setValue(String(c.text));
+  } else if (c.type === 'reflection') {
+    const i = REFLECTION_KEYS.indexOf(c.key);
+    if (i < 0) throw new Error('Bad reflection key');
+    sh.getRange(11 + i, 12).setValue(String(c.value));
+  } else if (c.type === 'date') {
+    setDate_(sh, c.value);
+  }
+}
+
+function setDate_(sh, ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+  if (!m) throw new Error('Bad date');
+  sh.getRange('C3').setValue(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+}
+
+/** Copies today into the History tab, then clears the day for a fresh start. */
+function newDay_(ymd, keepPlan) {
+  const sh = sheet_();
+  const ss = SpreadsheetApp.getActive();
+  let hist = ss.getSheetByName(HISTORY_NAME);
+  if (!hist) {
+    hist = ss.insertSheet(HISTORY_NAME);
+    hist.appendRow(['Date', 'Time Block', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Focus (1-5)', 'Alignment', 'Reflection Notes',
+      'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
+      'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy']);
+    hist.setFrozenRows(1);
+  }
+  const d = read_();
+  const rows = d.blocks.map(function (b, i) {
+    const base = [d.date, b.time, b.category, b.planned, b.actual, b.status, b.focus === null ? '' : b.focus, b.alignment, b.notes];
+    if (i === 0) {
+      return base.concat([d.priorities[0].text, d.priorities[0].done, d.priorities[1].text, d.priorities[1].done, d.priorities[2].text, d.priorities[2].done,
+        d.reflection.win, d.reflection.distraction, d.reflection.gap, d.reflection.fix, d.reflection.energy]);
+    }
+    return base.concat(['', '', '', '', '', '', '', '', '', '', '']);
+  });
+  hist.getRange(hist.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+
+  // Clear today's actuals (planned tasks and categories stay as a template unless keepPlan is false).
+  sh.getRange(FIRST_ROW, COL.actual, BLOCKS, 3).clearContent();      // E:G actual, status, focus
+  sh.getRange(FIRST_ROW, COL.notes, BLOCKS, 1).clearContent();       // I notes
+  if (!keepPlan) sh.getRange(FIRST_ROW, COL.planned, BLOCKS, 1).clearContent();
+  sh.getRange('K6:K8').setValue(false);
+  sh.getRange('L11:L15').clearContent();
+  setDate_(sh, ymd);
+}
+
+function history_() {
+  const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_NAME);
+  if (!hist || hist.getLastRow() < 2) return [];
+  const vals = hist.getRange(2, 1, hist.getLastRow() - 1, 9).getDisplayValues();
+  const byDate = {};
+  const order = [];
+  vals.forEach(function (r) {
+    const k = r[0];
+    if (!byDate[k]) { byDate[k] = { date: k, total: 0, completed: 0, focusSum: 0, focusN: 0, deep: 0 }; order.push(k); }
+    const s = byDate[k];
+    if (r[5]) s.total++;
+    if (r[5] === 'Completed') s.completed++;
+    if (r[6] !== '') { s.focusSum += Number(r[6]); s.focusN++; }
+    if (r[2] === 'Deep Work') s.deep++;
+  });
+  return order.map(function (k) { return byDate[k]; }).slice(-60);
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
