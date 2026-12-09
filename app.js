@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.2.1';
+  const VERSION = '1.3.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -368,6 +368,7 @@
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === name));
     if (name === 'stats') loadHistory();
+    if (name === 'settings') loadFontPreviews();
     window.scrollTo({ top: 0 });
   }
 
@@ -509,6 +510,51 @@
     setInterval(() => { if (state.data) renderTimeline(state.data); }, 5 * 60000); // move the "now" highlight
   }
 
+  /* ---------- Fonts ---------- */
+  // [id, label, Google Fonts family (null = phone's own font)]
+  const FONTS = [
+    ['system', 'System', null], ['poppins', 'Poppins', 'Poppins'], ['inter', 'Inter', 'Inter'],
+    ['jakarta', 'Jakarta Sans', 'Plus Jakarta Sans'], ['nunito', 'Nunito', 'Nunito'], ['outfit', 'Outfit', 'Outfit'],
+    ['dmsans', 'DM Sans', 'DM Sans'], ['manrope', 'Manrope', 'Manrope'],
+  ];
+  const fontUrl = (families) => 'https://fonts.googleapis.com/css2?' +
+    families.map((f) => 'family=' + encodeURIComponent(f) + ':wght@400;500;600;700').join('&') + '&display=swap';
+  function applyFont(id) {
+    const f = FONTS.find((x) => x[0] === id) || FONTS[0];
+    const r = document.documentElement;
+    let link = document.getElementById('fontCss');
+    if (f[2]) {
+      if (!link) { link = document.createElement('link'); link.rel = 'stylesheet'; link.id = 'fontCss'; document.head.appendChild(link); }
+      link.href = fontUrl([f[2]]);
+      r.style.setProperty('--font', '"' + f[2] + '", system-ui, sans-serif');
+    } else {
+      if (link) link.remove();
+      r.style.removeProperty('--font');
+    }
+    $$('#fontPicker .fontopt').forEach((b) => {
+      b.classList.toggle('on', b.dataset.v === f[0]);
+      b.setAttribute('aria-checked', String(b.dataset.v === f[0]));
+    });
+  }
+  let previewsLoaded = false;
+  function loadFontPreviews() {
+    if (previewsLoaded) return; previewsLoaded = true;
+    const l = document.createElement('link'); l.rel = 'stylesheet';
+    l.href = fontUrl(FONTS.filter((f) => f[2]).map((f) => f[2]));
+    document.head.appendChild(l);
+  }
+  function bindFonts() {
+    $('#fontPicker').innerHTML = FONTS.map(([id, name, fam]) =>
+      '<button type="button" class="fontopt" role="radio" data-v="' + id + '" style="font-family:' +
+      (fam ? '&quot;' + fam + '&quot;, ' : '') + 'system-ui, sans-serif"><b>Aa 12:30</b><span>' + name + '</span></button>').join('');
+    $('#fontPicker').addEventListener('click', (e) => {
+      const b = e.target.closest('.fontopt'); if (!b) return;
+      const f = FONTS.find((x) => x[0] === b.dataset.v);
+      const t = Object.assign(currentTheme(), { font: f[0], fontFamily: f[2] }); save(LS.theme, t); applyFont(f[0]);
+    });
+    applyFont(currentTheme().font || 'system');
+  }
+
   /* ---------- Theme ---------- */
   function currentTheme() {
     const t = Object.assign({ accent: 'blue', mode: 'system' }, load(LS.theme, {}));
@@ -546,6 +592,7 @@
 
   /* ---------- Boot ---------- */
   bindTheme();
+  bindFonts();
   $('#versionLabel').textContent = `Plan Tracker v${VERSION}`;
   bind();
   if (!state.config) { state.config = { demo: true }; }
