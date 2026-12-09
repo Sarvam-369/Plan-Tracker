@@ -1,11 +1,8 @@
 /* Accent themes: each sets a light-mode and a dark-mode brand colour. */
-:root, [data-theme=ocean] { --brand-l: #0c6780; --brand-d: #4fb3cf; }
-[data-theme=indigo]   { --brand-l: #4f46e5; --brand-d: #8b93ff; }
-[data-theme=forest]   { --brand-l: #2f7d4f; --brand-d: #5fcf8c; }
+/* Blue is the default; unknown or removed themes fall back to it. */
+:root, [data-theme=blue] { --brand-l: #5b8def; --brand-d: #86a9f5; }
 [data-theme=sunset]   { --brand-l: #c2410c; --brand-d: #fb923c; }
 [data-theme=rose]     { --brand-l: #be185d; --brand-d: #f472b6; }
-[data-theme=violet]   { --brand-l: #7c3aed; --brand-d: #b794f6; }
-[data-theme=graphite] { --brand-l: #374151; --brand-d: #cbd5e1; }
 
 :root {
   --brand: var(--brand-l);

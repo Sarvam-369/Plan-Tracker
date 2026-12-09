@@ -1,12 +1,10 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.1.1';
+  const VERSION = '1.2.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
-    ['ocean', 'Ocean', '#0c6780', '#4fb3cf'], ['indigo', 'Indigo', '#4f46e5', '#8b93ff'], ['forest', 'Forest', '#2f7d4f', '#5fcf8c'],
-    ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'], ['violet', 'Violet', '#7c3aed', '#b794f6'],
-    ['graphite', 'Graphite', '#374151', '#cbd5e1'],
+    ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
   ];
   const CATS = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
   const CAT_CLASS = {
@@ -512,7 +510,11 @@
   }
 
   /* ---------- Theme ---------- */
-  function currentTheme() { return Object.assign({ accent: 'ocean', mode: 'system' }, load(LS.theme, {})); }
+  function currentTheme() {
+    const t = Object.assign({ accent: 'blue', mode: 'system' }, load(LS.theme, {}));
+    if (!THEMES.some((x) => x[0] === t.accent)) t.accent = 'blue';
+    return t;
+  }
   const isDark = (mode) => mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   function applyTheme(t = currentTheme()) {
     const r = document.documentElement;
