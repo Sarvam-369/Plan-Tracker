@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0c6780">
+  <meta name="theme-color" content="#ffffff">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -13,6 +13,11 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    // Apply the saved theme before first paint to avoid a flash.
+    try { const t = JSON.parse(localStorage.getItem('pt.theme')) || {}; const r = document.documentElement;
+      r.dataset.theme = t.accent || 'ocean'; r.dataset.mode = t.mode || 'system'; } catch (e) {}
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -89,10 +94,24 @@
 
     <!-- SETTINGS -->
     <section class="view" id="view-settings" aria-label="Settings">
+      <h2 class="section-title">Appearance</h2>
+      <div class="card form">
+        <div class="field">
+          <span class="field-label">Color theme</span>
+          <div class="swatches" id="accentPicker" role="radiogroup" aria-label="Color theme"></div>
+        </div>
+        <div class="field">
+          <span class="field-label">Mode</span>
+          <div class="seg" id="modeSeg" role="radiogroup" aria-label="Light or dark mode">
+            <button type="button" data-v="system">Auto</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button>
+          </div>
+        </div>
+      </div>
+
       <h2 class="section-title">Connect your sheet</h2>
       <form class="card form" id="settingsForm" autocomplete="off">
         <label>Apps Script web app URL<input name="url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" required></label>
-        <label>Access token<input name="token" type="password" placeholder="The TOKEN from Code.gs" required></label>
+        <label>Access token<input name="token" type="password" placeholder="The TOKEN from PlanTracker.gs" required></label>
         <div class="row-btns">
           <button class="btn primary" type="submit">Save &amp; connect</button>
           <button class="btn ghost" type="button" id="demoBtn">Use demo data</button>

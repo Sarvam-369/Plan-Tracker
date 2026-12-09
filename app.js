@@ -1,8 +1,13 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.0.2';
-  const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending' };
+  const VERSION = '1.1.0';
+  const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
+  const THEMES = [
+    ['ocean', 'Ocean', '#0c6780', '#4fb3cf'], ['indigo', 'Indigo', '#4f46e5', '#8b93ff'], ['forest', 'Forest', '#2f7d4f', '#5fcf8c'],
+    ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'], ['violet', 'Violet', '#7c3aed', '#b794f6'],
+    ['graphite', 'Graphite', '#374151', '#cbd5e1'],
+  ];
   const CATS = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
   const CAT_CLASS = {
     'Deep Work': 'cat-deep', 'Shallow Work': 'cat-shallow', 'Meetings': 'cat-meet', 'Health & Fitness': 'cat-health',
@@ -506,7 +511,39 @@
     setInterval(() => { if (state.data) renderTimeline(state.data); }, 5 * 60000); // move the "now" highlight
   }
 
+  /* ---------- Theme ---------- */
+  function currentTheme() { return Object.assign({ accent: 'ocean', mode: 'system' }, load(LS.theme, {})); }
+  const isDark = (mode) => mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  function applyTheme(t = currentTheme()) {
+    const r = document.documentElement;
+    r.dataset.theme = t.accent; r.dataset.mode = t.mode;
+    // Status bar colour matches the top bar.
+    document.querySelector('meta[name=theme-color]').setAttribute('content', isDark(t.mode) ? '#182027' : '#ffffff');
+    setSeg('#modeSeg', t.mode);
+    $$('#accentPicker .swatch').forEach((b) => {
+      const x = THEMES.find((y) => y[0] === b.dataset.v);
+      b.classList.toggle('on', b.dataset.v === t.accent);
+      b.setAttribute('aria-checked', String(b.dataset.v === t.accent));
+      b.style.setProperty('--sw', isDark(t.mode) ? x[3] : x[2]);
+    });
+  }
+  function bindTheme() {
+    $('#accentPicker').innerHTML = THEMES.map(([id, name]) =>
+      '<button type="button" class="swatch" data-v="' + id + '" role="radio"><i></i>' + name + '</button>').join('');
+    $('#accentPicker').addEventListener('click', (e) => {
+      const b = e.target.closest('.swatch'); if (!b) return;
+      const t = Object.assign(currentTheme(), { accent: b.dataset.v }); save(LS.theme, t); applyTheme(t);
+    });
+    $('#modeSeg').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const t = Object.assign(currentTheme(), { mode: b.dataset.v }); save(LS.theme, t); applyTheme(t);
+    });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme());
+    applyTheme();
+  }
+
   /* ---------- Boot ---------- */
+  bindTheme();
   $('#versionLabel').textContent = `Plan Tracker v${VERSION}`;
   bind();
   if (!state.config) { state.config = { demo: true }; }

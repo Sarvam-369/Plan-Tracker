@@ -1,7 +1,15 @@
+/* Accent themes: each sets a light-mode and a dark-mode brand colour. */
+:root, [data-theme=ocean] { --brand-l: #0c6780; --brand-d: #4fb3cf; }
+[data-theme=indigo]   { --brand-l: #4f46e5; --brand-d: #8b93ff; }
+[data-theme=forest]   { --brand-l: #2f7d4f; --brand-d: #5fcf8c; }
+[data-theme=sunset]   { --brand-l: #c2410c; --brand-d: #fb923c; }
+[data-theme=rose]     { --brand-l: #be185d; --brand-d: #f472b6; }
+[data-theme=violet]   { --brand-l: #7c3aed; --brand-d: #b794f6; }
+[data-theme=graphite] { --brand-l: #374151; --brand-d: #cbd5e1; }
+
 :root {
-  --brand: #0c6780;
-  --brand-2: #138aa8;
-  --brand-soft: #e3f1f5;
+  --brand: var(--brand-l);
+  --on-brand: #ffffff;
   --bg: #f4f6f8;
   --card: #ffffff;
   --text: #17212b;
@@ -15,15 +23,35 @@
   --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  color-scheme: light dark;
+  --c-deep: #0c6780; --c-shallow: #5b8def; --c-meet: #d9822b; --c-health: #2e9e5b;
+  --c-rest: #7d6bc2; --c-personal: #d0568f; --c-learn: #c9a227;
+  color-scheme: light;
+}
+:root, [data-theme] {
+  --brand-2: color-mix(in srgb, var(--brand) 75%, white);
+  --brand-soft: color-mix(in srgb, var(--brand) 13%, var(--card));
+}
+/* Dark palette: used when mode is "dark", or "system" and the phone is in dark mode. */
+:root[data-mode=dark] {
+  --brand: var(--brand-d); --on-brand: #0f1418;
+  --bg: #0f1418; --card: #182027; --text: #e7edf2; --muted: #93a1ad; --line: #26313a;
+  --ok: #4cc782; --ok-soft: #133324; --warn: #e3ae55; --warn-soft: #3a2d14;
+  --bad: #ef7a6c; --bad-soft: #3d1c18; --move: #a891f0; --move-soft: #2a2244;
+  --shadow: none;
+  --c-deep: #4fb3cf; --c-shallow: #86a9f5; --c-meet: #f0a35a; --c-health: #5fcf8c;
+  --c-rest: #a898e6; --c-personal: #ec86b6; --c-learn: #e3c45a;
+  color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --brand: #4fb3cf; --brand-2: #6cc6de; --brand-soft: #12313a;
+  :root:not([data-mode=light]):not([data-mode=dark]) {
+    --brand: var(--brand-d); --on-brand: #0f1418;
     --bg: #0f1418; --card: #182027; --text: #e7edf2; --muted: #93a1ad; --line: #26313a;
     --ok: #4cc782; --ok-soft: #133324; --warn: #e3ae55; --warn-soft: #3a2d14;
     --bad: #ef7a6c; --bad-soft: #3d1c18; --move: #a891f0; --move-soft: #2a2244;
     --shadow: none;
+    --c-deep: #4fb3cf; --c-shallow: #86a9f5; --c-meet: #f0a35a; --c-health: #5fcf8c;
+    --c-rest: #a898e6; --c-personal: #ec86b6; --c-learn: #e3c45a;
+    color-scheme: dark;
   }
 }
 * { box-sizing: border-box; }
@@ -94,7 +122,7 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
 /* Chips */
 .chips { display: flex; gap: 6px; }
 .chip { border: 1px solid var(--line); background: var(--card); padding: 6px 10px; border-radius: 99px; font-size: 13px; color: var(--muted); }
-.chip.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+.chip.active { background: var(--brand); color: var(--on-brand); border-color: var(--brand); }
 
 /* Timeline */
 .timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -122,17 +150,13 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
 .pending-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: inline-block; margin-left: 4px; vertical-align: middle; }
 
 /* Category colours */
-.cat-deep { --cat: #0c6780; }
-.cat-shallow { --cat: #5b8def; }
-.cat-meet { --cat: #d9822b; }
-.cat-health { --cat: #2e9e5b; }
-.cat-rest { --cat: #7d6bc2; }
-.cat-personal { --cat: #d0568f; }
-.cat-learn { --cat: #c9a227; }
-@media (prefers-color-scheme: dark) {
-  .cat-deep { --cat: #4fb3cf; } .cat-shallow { --cat: #86a9f5; } .cat-meet { --cat: #f0a35a; }
-  .cat-health { --cat: #5fcf8c; } .cat-rest { --cat: #a898e6; } .cat-personal { --cat: #ec86b6; } .cat-learn { --cat: #e3c45a; }
-}
+.cat-deep { --cat: var(--c-deep); }
+.cat-shallow { --cat: var(--c-shallow); }
+.cat-meet { --cat: var(--c-meet); }
+.cat-health { --cat: var(--c-health); }
+.cat-rest { --cat: var(--c-rest); }
+.cat-personal { --cat: var(--c-personal); }
+.cat-learn { --cat: var(--c-learn); }
 
 /* Forms */
 .form { display: grid; gap: 12px; }
@@ -148,7 +172,8 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
 .form label.check input { width: 20px; height: 20px; accent-color: var(--brand); }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
 .seg button { border: 1px solid var(--line); background: var(--bg); padding: 10px 4px; border-radius: 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
-.seg button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.seg button.on { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
+.status-seg button.on { color: var(--on-brand); }
 .status-seg button[data-v=Completed].on { background: var(--ok); border-color: var(--ok); }
 .status-seg button[data-v=Partial].on { background: var(--warn); border-color: var(--warn); }
 .status-seg button[data-v=Rescheduled].on { background: var(--move); border-color: var(--move); }
@@ -156,7 +181,7 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .row-btns .btn { flex: 1; }
 .btn { border: 0; border-radius: 12px; padding: 12px 14px; font-weight: 650; font-size: 15px; }
-.btn.primary { background: var(--brand); color: #fff; }
+.btn.primary { background: var(--brand); color: var(--on-brand); }
 .btn.ghost { background: var(--brand-soft); color: var(--brand); }
 .btn:disabled { opacity: .6; }
 
@@ -208,3 +233,9 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(84px + var(--sa
   .kpis { grid-template-columns: 2fr 1fr 1fr 1fr; }
   .kpi-wide { grid-column: auto; }
 }
+
+/* Theme picker */
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.swatch { border: 2px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px 6px 8px; display: grid; justify-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text); }
+.swatch i { width: 30px; height: 30px; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 3px rgba(255,255,255,.35); }
+.swatch.on { border-color: var(--brand); background: var(--brand-soft); }
