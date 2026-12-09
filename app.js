@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.1.0';
+  const VERSION = '1.1.1';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['ocean', 'Ocean', '#0c6780', '#4fb3cf'], ['indigo', 'Indigo', '#4f46e5', '#8b93ff'], ['forest', 'Forest', '#2f7d4f', '#5fcf8c'],
@@ -553,6 +553,14 @@
   if (isDemo() && !load(LS.config, null)) showView('settings');
 
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    // When an updated version installs, reload once so the new code runs.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloaded && state.editing == null) { reloaded = true; location.reload(); }
+    });
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => { document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update(); }); })
+      .catch(() => {}));
   }
 })();
