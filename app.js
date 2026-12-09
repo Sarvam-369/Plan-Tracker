@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.10.1';
+  const VERSION = '1.11.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -432,6 +432,7 @@
 
   /* ---------- Views ---------- */
   function showView(name) {
+    exitSel();
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     const tab = ['reflect', 'stats', 'settings'].includes(name) ? 'more' : name;
     $('.eyebrow').textContent = { today: 'Plan vs. actual', agenda: 'Agenda', notes: 'Notes' }[name] || 'Plan Tracker';
@@ -636,7 +637,7 @@
     renderAgenda(); renderNotes();
     const active = ($('.view.active') || {}).id || '';
     const fab = { 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active];
-    $('#fab').hidden = !fab;
+    $('#fab').hidden = !fab || selecting();
   }
 
   function todoCard(t) {
@@ -665,7 +666,8 @@
       (u ? '<span class="pill urg-' + u + '">' + u + '</span>' : '') + '</button></li>';
   }
 
-  function renderAgenda() {
+  function renderAgenda() { renderAgenda_(); applySel(); }
+  function renderAgenda_() {
     const tasks = listItems('todo'), dates = listItems('date'), el = $('#agendaList');
     if (!tasks && !dates) { needScript(el); $('#agendaKpis').hidden = true; return; }
     $('#agendaKpis').hidden = false;
@@ -712,7 +714,8 @@
     el.innerHTML = html || '<li class="card muted">Nothing here yet. Tap + to add a task or a date.</li>';
   }
 
-  function renderNotes() {
+  function renderNotes() { renderNotes_(); applySel(); }
+  function renderNotes_() {
     const items = listItems('note'); const el = $('#noteList');
     if (!items) { needScript(el); return; }
     const q = ($('#noteSearch').value || '').trim().toLowerCase();
@@ -790,6 +793,84 @@
     queue({ type: 'listClear', list: ed.list, row: ed.row }); toast('Deleted');
   }
 
+  /* ---------- Multi-select (long press) ---------- */
+  const sel = new Set();
+  let suppressClick = false;
+  const selKey = (list, row) => list + ':' + row;
+  function selecting() { return sel.size > 0; }
+  function cardOf(el) { return el.closest ? el.closest('.item') : null; }
+  function applySel() {
+    const on = selecting();
+    document.body.classList.toggle('selecting', on);
+    $('#selBar').hidden = !on;
+    $('#selCount').textContent = sel.size + ' selected';
+    $$('#agendaList [data-list][data-row], #noteList [data-list][data-row]').forEach((el) => {
+      const c = cardOf(el); if (c) c.classList.toggle('selected', sel.has(selKey(el.dataset.list, el.dataset.row)));
+    });
+    const active = ($('.view.active') || {}).id || '';
+    if (on) $('#fab').hidden = true;
+    else if (active === 'view-agenda' || active === 'view-notes') $('#fab').hidden = !({ 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active]);
+  }
+  function toggleSel(list, row) {
+    const k = selKey(list, row);
+    if (sel.has(k)) sel.delete(k); else sel.add(k);
+    applySel();
+  }
+  function exitSel() { if (!sel.size) return; sel.clear(); applySel(); }
+  function visibleSelectable() {
+    const view = $('.view.active'); if (!view) return [];
+    return $$('[data-list][data-row]', view).filter((el) => el.offsetParent !== null);
+  }
+  function selectAll() {
+    const els = visibleSelectable();
+    const all = els.every((el) => sel.has(selKey(el.dataset.list, el.dataset.row)));
+    els.forEach((el) => { const k = selKey(el.dataset.list, el.dataset.row); if (all) sel.delete(k); else sel.add(k); });
+    applySel();
+  }
+  function deleteSelected() {
+    const n = sel.size; if (!n) return;
+    if (!confirm('Delete ' + n + ' item' + (n > 1 ? 's' : '') + '? ' + (n > 1 ? 'They' : 'It') + ' will be removed from the sheet.')) return;
+    const keys = Array.from(sel); sel.clear();
+    keys.forEach((k) => { const i = k.lastIndexOf(':'); queue({ type: 'listClear', list: k.slice(0, i), row: Number(k.slice(i + 1)) }); });
+    applySel();
+    toast(n + ' deleted');
+  }
+  function bindLongPress() {
+    let timer = null, startX = 0, startY = 0;
+    const cancel = () => { clearTimeout(timer); timer = null; };
+    ['#agendaList', '#noteList'].forEach((selector) => {
+      const root = $(selector);
+      root.addEventListener('pointerdown', (e) => {
+        if (e.button > 0) return;
+        const card = cardOf(e.target); if (!card) return;
+        const el = card.matches('[data-list][data-row]') ? card : card.querySelector('[data-list][data-row]'); if (!el) return;
+        startX = e.clientX; startY = e.clientY; cancel();
+        timer = setTimeout(() => {
+          timer = null; suppressClick = true;
+          if (navigator.vibrate) navigator.vibrate(25);
+          if (!sel.has(selKey(el.dataset.list, el.dataset.row))) toggleSel(el.dataset.list, Number(el.dataset.row));
+          setTimeout(() => { suppressClick = false; }, 700);
+        }, 450);
+      });
+      root.addEventListener('pointermove', (e) => { if (timer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) cancel(); });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => root.addEventListener(t, cancel));
+      root.addEventListener('contextmenu', (e) => { if (cardOf(e.target)) e.preventDefault(); });
+    });
+    // While selecting, a tap on a task's checkbox selects the task instead of ticking it.
+    $('#agendaList').addEventListener('click', (e) => {
+      if (!e.target.classList.contains('todo-check')) return;
+      if (suppressClick || selecting()) {
+        e.preventDefault(); e.stopPropagation();
+        if (!suppressClick) toggleSel('todo', Number(e.target.dataset.row));
+        suppressClick = false;
+      }
+    }, true);
+    $('#selClose').addEventListener('click', exitSel);
+    $('#selAll').addEventListener('click', selectAll);
+    $('#selDelete').addEventListener('click', deleteSelected);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && selecting()) exitSel(); });
+  }
+
   function bindLists() {
     $('#agendaList').addEventListener('change', (e) => {
       if (!e.target.classList.contains('todo-check')) return;
@@ -800,8 +881,13 @@
       queue({ type: 'list', list: 'todo', row, fields });
     });
     ['#agendaList', '#noteList'].forEach((sel) => $(sel).addEventListener('click', (e) => {
-      const b = e.target.closest('[data-list][data-row]'); if (b && b.tagName === 'BUTTON') openItem(b.dataset.list, Number(b.dataset.row));
+      if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
+      const card = cardOf(e.target);
+      const target = e.target.closest('[data-list][data-row]') || (selecting() && card && card.querySelector('[data-list][data-row]'));
+      if (selecting()) { if (target) { e.preventDefault(); toggleSel(target.dataset.list, Number(target.dataset.row)); } return; }
+      if (target && target.tagName === 'BUTTON') openItem(target.dataset.list, Number(target.dataset.row));
     }));
+    bindLongPress();
     $$('#agendaChips .chip').forEach((c) => c.addEventListener('click', () => {
       state.agendaFilter = c.dataset.filter; $$('#agendaChips .chip').forEach((x) => x.classList.toggle('active', x === c)); renderAgenda();
     }));

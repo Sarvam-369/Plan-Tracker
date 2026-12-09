@@ -319,3 +319,14 @@ main { padding-bottom: calc(150px + var(--safe-b)); }
 @media (min-width: 560px) { .kpis.no-focus { grid-template-columns: 2fr 1fr 1fr; } }
 .kpis.no-focus:not(#agendaKpis):not(#dateKpis) { grid-template-columns: 1fr 1fr; }
 @media (min-width: 560px) { .kpis.no-focus:not(#agendaKpis) { grid-template-columns: 2fr 1fr 1fr; } }
+
+/* Multi-select (long press) */
+#agendaList .item, #noteList .item { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; transition: transform .12s, border-color .12s; }
+.selbar { position: absolute; inset: 0; display: flex; align-items: center; gap: 10px; padding: calc(var(--safe-t) + 8px) 12px 6px; background: var(--card); z-index: 2; }
+.selbar[hidden] { display: none; }
+.sel-count { flex: 1; font-weight: 700; font-size: 17px; }
+.sel-all { border: 1px solid var(--line); background: none; color: var(--text); border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px; }
+.sel-del { background: var(--bad-soft); color: var(--bad); }
+body.selecting #agendaList .item, body.selecting #noteList .item { position: relative; cursor: pointer; }
+body.selecting .item.selected { border-color: var(--brand); background: var(--brand-soft); transform: scale(.985); }
+body.selecting .item.selected::after { content: "✓"; position: absolute; top: -7px; left: -7px; box-shadow: 0 0 0 2px var(--bg); width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: var(--on-brand); display: grid; place-items: center; font-size: 13px; font-weight: 800; }
