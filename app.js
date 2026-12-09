@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending' };
   const CATS = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
   const CAT_CLASS = {
@@ -106,7 +106,7 @@
       method: 'POST',
       // text/plain avoids a CORS preflight, which Apps Script can't answer.
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ token, action, ...payload }),
+      body: JSON.stringify({ app: 'plan-tracker', token, action, ...payload }),
       redirect: 'follow',
       });
     } catch (e) {

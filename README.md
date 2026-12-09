@@ -4,14 +4,14 @@ A mobile-friendly PWA for the "24-hour plan vs. actual schedule & focus tracker"
 View and edit time blocks, top-3 priorities and the end-of-day reflection; edits sync back to the sheet.
 
 - **No build step.** Plain HTML, CSS and JS. Host the folder on any static host (GitHub Pages works).
-- **Backend:** a small Google Apps Script web app bound to the sheet (`apps-script/Code.gs`). Requests carry a shared token.
+- **Backend:** a small Google Apps Script web app bound to the sheet (`apps-script/PlanTracker.gs`). Requests carry a shared token.
 - **Offline:** the app shell is cached by a service worker, the last data is kept on the device, and edits made offline are queued and sent when you're back online.
 - **New day:** archives the current day into a `History` tab (created on first use), then clears actuals for a fresh day.
 
 ## Setup
 
 1. Open the sheet, then **Extensions → Apps Script**.
-2. Paste `apps-script/Code.gs` into `Code.gs`, set `TOKEN` to a long random string, and save.
+2. Paste `apps-script/PlanTracker.gs` into `Code.gs`, set `TOKEN` to a long random string, and save.
 3. **Deploy → New deployment → Web app**. Execute as **Me**, access **Anyone**. Authorize when asked.
 4. Copy the web app URL (ends in `/exec`).
 5. Open the app, go to **Settings**, paste the URL and the token, and tap **Save & connect**.
