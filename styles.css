@@ -316,3 +316,6 @@ main { padding-bottom: calc(150px + var(--safe-b)); }
 .catchip { display: inline-flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 99px; padding: 3px 4px 3px 10px; font-size: 13px; font-weight: 600; color: var(--text); }
 .catchip button { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; width: 22px; height: 22px; border-radius: 50%; }
 .catchip button:active { background: var(--bad-soft); color: var(--bad); }
+@media (min-width: 560px) { .kpis.no-focus { grid-template-columns: 2fr 1fr 1fr; } }
+.kpis.no-focus:not(#agendaKpis):not(#dateKpis) { grid-template-columns: 1fr 1fr; }
+@media (min-width: 560px) { .kpis.no-focus:not(#agendaKpis) { grid-template-columns: 2fr 1fr 1fr; } }

@@ -27,6 +27,29 @@ const PlanTracker = (() => {
   // Columns (1-based): B time, C category, D planned, E actual, F status, G focus, H alignment (formula), I notes
   const COL = { time: 2, category: 3, planned: 4, actual: 5, status: 6, focus: 7, alignment: 8, notes: 9 };
 
+  // Find the schedule's columns by their headers in row 9, so adding, removing or moving a
+  // column in the sheet (e.g. dropping Focus) doesn't break the app. COL is the fallback.
+  const HEADER_ROW = 9;
+  const HEADER_MATCH = { time: 'time block', category: 'category', planned: 'planned', actual: 'actual',
+    status: 'status', focus: 'focus', alignment: 'alignment', notes: 'reflection' };
+  let colsCache_ = null;
+  function cols_(sh) {
+    if (colsCache_) return colsCache_;
+    const width = Math.min(sh.getLastColumn(), 10); // the block table sits left of the side panels (K onwards)
+    const heads = sh.getRange(HEADER_ROW, 1, 1, width).getDisplayValues()[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    const map = {};
+    let found = 0;
+    Object.keys(HEADER_MATCH).forEach(function (k) {
+      const i = heads.findIndex(function (h) { return h.indexOf(HEADER_MATCH[k]) === 0; });
+      map[k] = i >= 0 ? i + 1 : null;
+      if (i >= 0) found++;
+    });
+    if (found < 4) Object.keys(COL).forEach(function (k) { map[k] = COL[k]; }); // headers not recognised
+    if (!map.notes) { const n = heads.findIndex(function (h) { return h.indexOf('notes') >= 0; }); map.notes = n >= 0 ? n + 1 : null; }
+    colsCache_ = map;
+    return map;
+  }
+
   // Extra tabs. Data rows 8-25 (the tabs' formulas cover exactly these rows).
   const LIST_FIRST = 8, LIST_ROWS = 18;
   const LISTS = {
@@ -81,11 +104,16 @@ const PlanTracker = (() => {
     const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
     const dateVal = sh.getRange('C3').getValue();
     const date = dateVal instanceof Date ? Utilities.formatDate(dateVal, tz, 'yyyy-MM-dd') : String(dateVal || '');
-    const rows = sh.getRange(FIRST_ROW, 2, BLOCKS, 8).getDisplayValues();
+    const C = cols_(sh);
+    const lastCol = Math.max.apply(null, Object.keys(C).map(function (k) { return C[k] || 1; }));
+    const rows = sh.getRange(FIRST_ROW, 1, BLOCKS, lastCol).getDisplayValues();
+    const at = function (r, k) { return C[k] ? r[C[k] - 1] : ''; };
     const blocks = rows.map(function (r, i) {
+      const f = at(r, 'focus');
       return {
-        index: i, time: r[0], category: r[1], planned: r[2], actual: r[3],
-        status: r[4], focus: r[5] === '' ? null : Number(r[5]), alignment: r[6], notes: r[7]
+        index: i, time: at(r, 'time'), category: at(r, 'category'), planned: at(r, 'planned'), actual: at(r, 'actual'),
+        status: at(r, 'status'), focus: (!C.focus || f === '' || isNaN(Number(f))) ? null : Number(f),
+        alignment: at(r, 'alignment'), notes: at(r, 'notes')
       };
     });
     const pr = sh.getRange('K6:L8').getValues();
@@ -96,7 +124,7 @@ const PlanTracker = (() => {
     const lists = {};
     Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name, tz); });
     return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, lists: lists,
-      options: options_(sh), updatedAt: new Date().toISOString() };
+      options: options_(sh), hasFocus: !!C.focus, updatedAt: new Date().toISOString() };
   }
 
   /** Values of a cell's dropdown (list or range rule), or null. */
@@ -114,7 +142,8 @@ const PlanTracker = (() => {
   }
 
   function options_(sh) {
-    const o = { blockCategories: dropdown_(sh.getRange(FIRST_ROW, COL.category)), blockStatuses: dropdown_(sh.getRange(FIRST_ROW, COL.status)) };
+    const C = cols_(sh);
+    const o = { blockCategories: C.category ? dropdown_(sh.getRange(FIRST_ROW, C.category)) : null, blockStatuses: C.status ? dropdown_(sh.getRange(FIRST_ROW, C.status)) : null };
     const t = listSheet_('todo'), d = listSheet_('date'), n = listSheet_('note');
     if (t) { o.todoCategories = dropdown_(t.getRange(LIST_FIRST, 4)); o.todoPriorities = dropdown_(t.getRange(LIST_FIRST, 5)); o.todoStatuses = dropdown_(t.getRange(LIST_FIRST, 7)); }
     if (d) o.dateCategories = dropdown_(d.getRange(LIST_FIRST, 5));
@@ -154,12 +183,12 @@ const PlanTracker = (() => {
     if (c.type === 'block') {
       const i = Number(c.index);
       if (!(i >= 0 && i < BLOCKS)) throw new Error('Bad block index');
-      const row = FIRST_ROW + i;
+      const row = FIRST_ROW + i, C = cols_(sh);
       Object.keys(c.fields || {}).forEach(function (f) {
         let v = c.fields[f];
-        if (f === 'alignment' || f === 'time' || !COL[f]) return; // alignment is a formula; time is fixed
+        if (f === 'alignment' || f === 'time' || !C[f]) return; // alignment is a formula; time is fixed; skip missing columns
         if (f === 'focus') v = (v === null || v === '') ? '' : Math.max(1, Math.min(5, Math.round(Number(v))));
-        sh.getRange(row, COL[f]).setValue(v);
+        sh.getRange(row, C[f]).setValue(v);
       });
     } else if (c.type === 'priority') {
       const i = Number(c.index);
@@ -215,12 +244,13 @@ const PlanTracker = (() => {
     if (!value) throw new Error('Empty category');
     if (c.scope === 'block') {
       const sh = sheet_();
-      let list = dropdown_(sh.getRange(FIRST_ROW, COL.category)) || CATEGORIES.slice();
+      const catCol = cols_(sh).category || COL.category;
+      let list = dropdown_(sh.getRange(FIRST_ROW, catCol)) || CATEGORIES.slice();
       list = list.filter(function (x) { return x !== value; });
       if (c.op === 'add') list.push(value);
       if (!list.length) throw new Error('Keep at least one category');
       const rule = SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
-      sh.getRange(FIRST_ROW, COL.category, BLOCKS, 1).setDataValidation(rule);
+      sh.getRange(FIRST_ROW, catCol, BLOCKS, 1).setDataValidation(rule);
       return;
     }
     const col = CAT_COL[c.scope], sh = listSheet_(c.scope);
@@ -264,9 +294,10 @@ const PlanTracker = (() => {
     hist.getRange(hist.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
 
     // Clear today's actuals (planned tasks and categories stay as a template unless keepPlan is false).
-    sh.getRange(FIRST_ROW, COL.actual, BLOCKS, 3).clearContent();      // E:G actual, status, focus
-    sh.getRange(FIRST_ROW, COL.notes, BLOCKS, 1).clearContent();       // I notes
-    if (!keepPlan) sh.getRange(FIRST_ROW, COL.planned, BLOCKS, 1).clearContent();
+    const C = cols_(sh);
+    ['actual', 'status', 'focus', 'notes'].concat(keepPlan ? [] : ['planned']).forEach(function (k) {
+      if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).clearContent();
+    });
     sh.getRange('K6:K8').setValue(false);
     sh.getRange('L11:L15').clearContent();
     setDate_(sh, ymd);

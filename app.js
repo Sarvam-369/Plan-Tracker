@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.9.0';
+  const VERSION = '1.10.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -116,9 +116,11 @@
   }
 
   /* ---------- Calculations (mirror the sheet's formulas) ---------- */
+  // The sheet may drop the Focus column; the script reports whether it exists.
+  const hasFocus = () => !(state.data && state.data.hasFocus === false);
   function alignment(b) {
     if (!b.status) return '';
-    if (b.status === 'Completed') return (b.focus != null && b.focus !== '' && Number(b.focus) <= 2) ? 'Needs Focus' : 'On Track';
+    if (b.status === 'Completed') return (hasFocus() && b.focus != null && b.focus !== '' && Number(b.focus) <= 2) ? 'Needs Focus' : 'On Track';
     if (b.status === 'Partial' || b.status === 'Half Done' || b.status === 'Halfway') return 'Needs Focus';
     return 'Off Track';
   }
@@ -290,6 +292,8 @@
     $('#kpiAdherence').textContent = (m.adherence * 100).toFixed(1) + '%';
     $('#kpiBar').style.width = (m.adherence * 100).toFixed(1) + '%';
     $('#kpiFocus').textContent = m.avg ? m.avg.toFixed(1) : '–';
+    $('#kpiFocus').closest('.kpi').hidden = !hasFocus();
+    $('.kpis').classList.toggle('no-focus', !hasFocus());
     $('#kpiDeep').textContent = m.deep + ' h';
     $('#kpiDone').textContent = `${m.done} / ${m.logged}`;
 
@@ -328,7 +332,7 @@
     $('#timeline').innerHTML = list.length ? list.map((b) => {
       const [start, end] = (b.time || '').split(/\s*-\s*/);
       const f = Number(b.focus) || 0;
-      const dots = b.focus ? `<span class="dots" aria-label="Focus ${f} of 5">${'●'.repeat(f)}<span class="off">${'●'.repeat(5 - f)}</span></span>` : '';
+      const dots = b.focus && hasFocus() ? `<span class="dots" aria-label="Focus ${f} of 5">${'●'.repeat(f)}<span class="off">${'●'.repeat(5 - f)}</span></span>` : '';
       const pill = b.status ? `<span class="pill ${STATUS_CLASS(b.status)}">${esc(STATUS_LABEL[b.status] || b.status)}</span>` : '<span class="pill empty">Log</span>';
       return `<li><button class="block ${CAT_CLASS[b.category] || ''} ${b.index === now ? 'now' : ''}" data-i="${b.index}" ${b.index === now ? 'id="nowBlock"' : ''}>
         <span class="block-time">${esc(start)}<small>${esc(end || '')}</small></span>
@@ -393,8 +397,8 @@
         const pct = h.total ? h.completed / h.total : 0;
         return `<div class="hist-row"><span>${esc(fmtDate(h.date).replace(/, \d{4}$/, ''))}</span>
           <div class="bar" style="margin:0"><div class="bar-fill" style="width:${pct * 100}%"></div></div>
-          <span class="val muted" style="text-align:right">${Math.round(pct * 100)}%${h.focusN ? ' · ' + (h.focusSum / h.focusN).toFixed(1) : ''}</span></div>`;
-      }).join('') + '<div class="legend"><span>Adherence % · avg focus</span></div>';
+          <span class="val muted" style="text-align:right">${Math.round(pct * 100)}%${h.focusN && hasFocus() ? ' · ' + (h.focusSum / h.focusN).toFixed(1) : ''}</span></div>`;
+      }).join('') + '<div class="legend"><span>' + (hasFocus() ? 'Adherence % · avg focus' : 'Adherence %') + '</span></div>';
     } catch (e) { /* keep placeholder */ }
   }
 
@@ -411,6 +415,7 @@
     f.elements.notes.value = b.notes || '';
     setSeg('#statusSeg', b.status || '');
     setSeg('#focusSeg', b.focus ? String(b.focus) : '');
+    $('#focusSeg').closest('.field').hidden = !hasFocus();
     $('#sheetBackdrop').hidden = false; $('#blockSheet').hidden = false;
     document.body.style.overflow = 'hidden';
   }
@@ -492,8 +497,9 @@
       const focus = segValue('#focusSeg');
       const next = {
         category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
-        status: segValue('#statusSeg'), focus: focus ? Number(focus) : null, notes: f.elements.notes.value.trim(),
+        status: segValue('#statusSeg'), notes: f.elements.notes.value.trim(),
       };
+      if (hasFocus()) next.focus = focus ? Number(focus) : null;
       const fields = {};
       Object.keys(next).forEach((k) => { if ((b[k] ?? '') !== (next[k] ?? '')) fields[k] = next[k]; });
       closeEditor();
