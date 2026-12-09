@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending' };
   const CATS = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
   const CAT_CLASS = {
@@ -100,13 +100,18 @@
   const isDemo = () => !state.config || state.config.demo;
   async function api(action, payload = {}) {
     const { url, token } = state.config;
-    const res = await fetch(url, {
+    let res;
+    try {
+      res = await fetch(url, {
       method: 'POST',
       // text/plain avoids a CORS preflight, which Apps Script can't answer.
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ token, action, ...payload }),
       redirect: 'follow',
-    });
+      });
+    } catch (e) {
+      throw new Error('Could not reach the script. Open the /exec URL in a browser tab: it should show {"ok":false,"error":"Unauthorized"}. If it shows a sign-in or access page, redeploy with "Who has access: Anyone".');
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     let json;
     try { json = await res.json(); } catch { throw new Error('Unexpected response – check the web app URL and that access is "Anyone"'); }
