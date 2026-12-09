@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.8.1';
+  const VERSION = '1.9.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -597,7 +597,7 @@
         { k: 'category', label: 'Category', type: 'select', options: ['Work', 'Personal', 'Health', 'Finance', 'Social', 'Holiday'], opt: 'dateCategories' },
         { k: 'notes', label: 'Notes', type: 'textarea' },
       ],
-      defaults: () => ({ category: 'Personal', date: todayYmd() }),
+      defaults: () => ({ category: 'Personal', date: baseYmd() }),
     },
     note: {
       title: 'title', label: 'note',
@@ -613,7 +613,9 @@
   };
   const listItems = (name) => (state.data && state.data.lists && state.data.lists[name]) || null;
   const ymdToDate = (ymd) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
-  const daysFromToday = (ymd) => { const d = ymdToDate(ymd); if (!d) return null; const t = ymdToDate(todayYmd()); return Math.round((d - t) / 86400000); };
+  // Like the sheet, count days from the schedule's Active Date (falls back to today).
+  const baseYmd = () => (state.data && /^\d{4}-\d{2}-\d{2}$/.test(state.data.date || '') ? state.data.date : todayYmd());
+  const daysFromToday = (ymd) => { const d = ymdToDate(ymd); if (!d) return null; const t = ymdToDate(baseYmd()); return Math.round((d - t) / 86400000); };
   const shortDate = (ymd) => { const d = ymdToDate(ymd); return d ? d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) : ''; };
   const pendingRow = (list, row) => state.pending.some((c) => (c.type === 'list' || c.type === 'listClear') && c.list === list && c.row === row);
   function urgencyOf(days) { return days == null ? '' : days < 0 ? 'Past' : days <= 3 ? 'Urgent' : days <= 14 ? 'Soon' : 'Upcoming'; }
@@ -674,13 +676,14 @@
 
     const pr = { High: 0, Medium: 1, Low: 2 };
     const groups = new Map(); const add = (name, e) => { if (!groups.has(name)) groups.set(name, []); groups.get(name).push(e); };
-    const order = ['Overdue', 'Today', 'Tomorrow']; const dayOf = {};
+    const isRealToday = baseYmd() === todayYmd();
+    const order = ['Overdue', isRealToday ? 'Today' : 'Active day · ' + shortDate(baseYmd()), 'Tomorrow']; const dayOf = {};
     entries.forEach((e) => {
       if (e.kind === 'todo' && e.item.done) return add('Completed', e);
       if (e.d == null) return add(e.kind === 'todo' ? 'No due date' : 'No date', e);
       if (e.d < 0) return add(e.kind === 'todo' ? 'Overdue' : 'Past dates', e);
-      if (e.d === 0) return add('Today', e);
-      if (e.d === 1) return add('Tomorrow', e);
+      if (e.d === 0) return add(isRealToday ? 'Today' : 'Active day · ' + shortDate(baseYmd()), e);
+      if (e.d === 1 && isRealToday) return add('Tomorrow', e);
       if (e.d <= 7) { const n = shortDate(e.key); dayOf[n] = e.d; return add(n, e); }
       return add('Later', e);
     });
