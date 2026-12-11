@@ -1,20 +1,23 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '1.12.0';
+  const VERSION = '2.0.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
   ];
-  const CATS = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
+  const CATS = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
   const CAT_CLASS = {
     'Deep Work': 'cat-deep', 'Shallow Work': 'cat-shallow', 'Meetings': 'cat-meet', 'Health & Fitness': 'cat-health',
-    'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn'
+    'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn', 'Seva': 'cat-meet', 'Family': 'cat-health'
   };
-  const STATUSES = ['Completed', 'Halfway', 'Partial', 'Rescheduled', 'Skipped'];
-  const STATUS_LABEL = { Completed: 'Done', Rescheduled: 'Moved', 'Half Done': 'Half done' };
-  // Weights match the sheet's weighted adherence formula.
-  const STATUS_WEIGHT = { Completed: 1, 'Half Done': 0.5, Halfway: 0.5, Partial: 0.25 };
+  const STATUSES = ['Done', 'Partly', 'Missed', 'Moved', 'Not Counted'];
+  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Other'];
+  const STATUS_LABEL = { 'Not Counted': 'Not counted', Completed: 'Done', Rescheduled: 'Moved', Skipped: 'Missed' };
+  // Weights match the sheet's History formula: adherence is weighted by minutes; Not Counted is left out.
+  const STATUS_WEIGHT = { Done: 1, Partly: 0.5, Completed: 1, 'Half Done': 0.5, Halfway: 0.5, Partial: 0.5 };
+  const NOT_COUNTED = 'Not Counted';
+  const NEEDS_REASON = ['Partly', 'Missed', 'Moved'];
   const STATUS_CLASS = (st) => 'st-' + String(st).replace(/\s/g, '');
   // Dropdown values come from the sheet (so edits there show up here); these are fallbacks.
   const opt = (key, fallback) => {
@@ -23,6 +26,16 @@
   };
   const blockCats = () => opt('blockCategories', CATS); // also edited via the category manager
   const blockStatuses = () => opt('blockStatuses', STATUSES);
+  const reasons = () => opt('reasons', REASONS);
+  /* ---------- Time helpers (blocks have any length) ---------- */
+  const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? (+m[1]) * 60 + (+m[2]) : null; };
+  const fromMin = (n) => { n = ((n % 1440) + 1440) % 1440; return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0'); };
+  const durMin = (a, b) => { const x = toMin(a), y = toMin(b); if (x == null || y == null) return 0; const d = y - x; return d < 0 ? d + 1440 : d; };
+  const blockMin = (b) => (Number(b.minutes) > 0 ? Number(b.minutes) : durMin(b.start, b.end)) || (b.start ? 0 : 60);
+  const fmtDur = (m) => { m = Math.round(m); const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' min' : ''); };
+  const fmtHrs = (m) => { const h = m / 60; return (Math.round(h * 10) / 10).toString(); };
+  const sortBlocks = (arr) => arr.sort((a, b) => (toMin(a.start) ?? 9999) - (toMin(b.start) ?? 9999));
+  const newId = () => 'b' + Math.random().toString(36).slice(2, 11).padEnd(9, '0');
   const REFLECT_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -45,48 +58,36 @@
   /* ---------- Demo data (snapshot of the sheet when the app was built) ---------- */
   function demoData() {
     const rows = [
-      ['00:00 - 01:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Skipped', 5, ''],
-      ['01:00 - 02:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
-      ['02:00 - 03:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
-      ['03:00 - 04:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
-      ['04:00 - 05:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
-      ['05:00 - 06:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
-      ['06:00 - 07:00', 'Health & Fitness', 'Morning run & stretch', '30m run + mobility', 'Completed', 4, 'Energized start'],
-      ['07:00 - 08:00', 'Personal', 'Breakfast & daily planning', 'Breakfast & prioritized top 3', 'Completed', 4, ''],
-      ['08:00 - 09:00', 'Deep Work', 'Draft Q4 strategy memo', 'Completed full outline & intro', 'Completed', 5, 'Zero notifications helped'],
-      ['09:00 - 10:00', 'Deep Work', 'Build financial model v2', 'Finished revenue & cost tabs', 'Completed', 5, ''],
-      ['10:00 - 11:00', 'Meetings', 'Product sync & roadmap review', 'Product sync (ran 15m over)', 'Partial', 3, 'Need tighter agenda'],
-      ['11:00 - 12:00', 'Shallow Work', 'Clear inbox & Slack messages', 'Cleared inbox, replied to 12 threads', 'Completed', 4, ''],
-      ['12:00 - 13:00', 'Personal', 'Lunch & short walk', 'Lunch at desk, skipped walk', 'Partial', 3, 'Take real break tomorrow'],
-      ['13:00 - 14:00', 'Deep Work', 'Client proposal deck', 'Drafted 8/10 slides', 'Partial', 4, 'Interrupted by ad-hoc call'],
-      ['14:00 - 15:00', 'Meetings', '1:1 with design lead', '1:1 with design lead', 'Completed', 4, ''],
-      ['15:00 - 16:00', 'Deep Work', 'Code review & QA fixes', 'Reviewed 3 PRs, fixed 2 bugs', 'Completed', 5, ''],
-      ['16:00 - 17:00', 'Shallow Work', 'Update project tracker & tickets', 'Updated Jira & weekly status', 'Completed', 4, ''],
-      ['17:00 - 18:00', 'Learning', 'Read industry research paper', 'Skimmed paper; handled urgent email', 'Rescheduled', 2, 'Move urgent emails earlier'],
-      ['18:00 - 19:00', 'Health & Fitness', 'Gym strength session', '45m strength training', 'Completed', 5, ''],
-      ['19:00 - 20:00', 'Personal', 'Dinner & family time', 'Dinner & family time', 'Completed', 4, ''],
-      ['20:00 - 21:00', 'Learning', 'Online course module 4', 'Watched 1st half of module 4', 'Partial', 3, ''],
-      ['21:00 - 22:00', 'Personal', 'Wind down & light reading', 'Read 25 pages', 'Completed', 4, ''],
-      ['22:00 - 23:00', 'Rest & Sleep', 'Prep for bed & sleep', 'Lights out at 22:30', 'Completed', 5, ''],
-      ['23:00 - 00:00', 'Rest & Sleep', 'Sleep', 'Sleep', 'Completed', 5, ''],
+      ['06:00', '07:00', 'Personal', 'Be ready, Yoga', '', 'Done'],
+      ['07:00', '08:00', 'Personal', 'Pooja', '', 'Done'],
+      ['08:00', '08:30', 'Personal', 'Breakfast', '', 'Not Counted'],
+      ['08:30', '13:00', 'Learning', 'GD & T', 'Started 09:15, 3 h done', 'Partly', 'Interrupted'],
+      ['13:00', '14:00', 'Personal', 'Lunch & break', '', 'Not Counted'],
+      ['14:00', '15:00', 'Learning', 'GD & T', '', 'Done'],
+      ['15:00', '17:00', 'Deep Work', 'Job applications', 'Rest, talk with Harshbhai', 'Missed', 'Family'],
+      ['17:00', '19:00', 'Seva', 'Seva', '', 'Done'],
+      ['19:00', '20:00', 'Family', 'Dinner & family time', '', 'Not Counted'],
+      ['20:00', '23:00', 'Seva', 'Dhun & Sabha', '', ''],
+      ['23:00', '23:30', 'Personal', 'Darshan & next day planning', '', ''],
+      ['23:30', '06:00', 'Rest & Sleep', 'Sleep', '', 'Not Counted'],
     ];
     const blocks = rows.map((r, i) => {
-      const b = { index: i, time: r[0], category: r[1], planned: r[2], actual: r[3], status: r[4], focus: r[5], notes: r[6] };
+      const b = { id: 'demo' + i, start: r[0], end: r[1], minutes: durMin(r[0], r[1]), category: r[2], planned: r[3], actual: r[4], status: r[5], reason: r[6] || '', notes: '' };
       b.alignment = alignment(b);
       return b;
     });
     return {
-      date: '2026-12-08', blocks,
+      schema: 2, date: todayYmd(), blocks, routineCount: 12,
       priorities: [
-        { done: true, text: 'Finalize Q4 strategy memo & revenue model' },
-        { done: false, text: 'Complete client proposal deck' },
-        { done: true, text: '45-min strength training & 25 pages reading' },
+        { done: true, text: 'Complete GD & T chapter 4' },
+        { done: false, text: '10 job applications' },
+        { done: true, text: 'Dhun & Goayhi' },
       ],
       reflection: {
-        win: 'Protected 8-10 AM deep work block with zero notifications.',
-        distraction: 'Ad-hoc call during 1 PM proposal block & lunch at desk.',
-        gap: 'Meeting ran 15m over; rescheduled 5 PM reading.',
-        fix: 'Set hard stop for 10 AM sync & block 15m buffer.',
+        win: 'Three focused hours of GD & T.',
+        distraction: 'Long chat during the job applications block.',
+        gap: 'Started GD & T 45 min late.',
+        fix: 'Protect 15:00 to 17:00, phone in another room.',
         energy: '4 / 5',
       },
       lists: {
@@ -117,21 +118,24 @@
 
   /* ---------- Calculations (mirror the sheet's formulas) ---------- */
   // The sheet may drop the Focus column; the script reports whether it exists.
-  const hasFocus = () => !(state.data && state.data.hasFocus === false);
+  const hasFocus = () => false; // the Focus column was removed from the sheet
   function alignment(b) {
     if (!b.status) return '';
-    if (b.status === 'Completed') return (hasFocus() && b.focus != null && b.focus !== '' && Number(b.focus) <= 2) ? 'Needs Focus' : 'On Track';
-    if (b.status === 'Partial' || b.status === 'Half Done' || b.status === 'Halfway') return 'Needs Focus';
+    if (b.status === NOT_COUNTED) return 'Not Counted';
+    if (b.status === 'Done' || b.status === 'Completed') return 'On Track';
+    if (b.status === 'Partly' || b.status === 'Moved') return 'Needs Focus';
     return 'Off Track';
   }
+  // Minutes-weighted, like the sheet: (done + ½ partly) / minutes of logged, counted blocks.
   function metrics(d) {
-    const logged = d.blocks.filter((b) => b.status);
-    const done = logged.filter((b) => b.status === 'Completed').length;
-    const foci = d.blocks.map((b) => b.focus).filter((f) => f != null && f !== '' && !isNaN(f)).map(Number);
-    const avg = foci.length ? foci.reduce((a, c) => a + c, 0) / foci.length : 0;
-    const deep = d.blocks.filter((b) => b.category === 'Deep Work').length;
-    const score = logged.reduce((a, b) => a + (STATUS_WEIGHT[b.status] || 0), 0);
-    return { adherence: logged.length ? score / logged.length : 0, avg, deep, done, logged: logged.length };
+    const logged = d.blocks.filter((b) => b.status && b.status !== NOT_COUNTED);
+    const w = (b) => STATUS_WEIGHT[b.status] || 0;
+    const tot = logged.reduce((a, b) => a + blockMin(b), 0);
+    const score = logged.reduce((a, b) => a + w(b) * blockMin(b), 0);
+    const deepMin = d.blocks.filter((b) => b.category === 'Deep Work').reduce((a, b) => a + w(b) * blockMin(b), 0);
+    const done = logged.filter((b) => w(b) === 1).length;
+    const doneMin = logged.reduce((a, b) => a + (w(b) === 1 ? blockMin(b) : 0), 0);
+    return { adherence: tot ? score / tot : 0, avg: 0, deep: deepMin / 60, done, doneMin, logged: logged.length };
   }
 
   /* ---------- API ---------- */
@@ -169,10 +173,26 @@
       applyLocal(change); save(LS.pending, p); save(LS.data, state.data); render(); scheduleFlush();
       return;
     }
+    if (change.type === 'blockAdd' || change.type === 'blockDel') {
+      const addIdx = p.findIndex((c) => c.type === 'blockAdd' && c.id === change.id);
+      if (change.type === 'blockDel' && addIdx >= 0) {
+        // Never reached the sheet: drop the add and its edits instead of sending a delete.
+        state.pending = p.filter((c) => c.id !== change.id);
+      } else {
+        if (change.type === 'blockDel') state.pending = p.filter((c) => !(c.type === 'block' && c.id === change.id));
+        state.pending.push(JSON.parse(JSON.stringify(change)));
+      }
+      applyLocal(change); save(LS.pending, state.pending); save(LS.data, state.data); render(); scheduleFlush();
+      return;
+    }
+    if (change.type === 'block') {
+      const add = p.find((c) => c.type === 'blockAdd' && c.id === change.id);
+      if (add) { Object.assign(add.fields, change.fields); applyLocal(change); save(LS.pending, p); save(LS.data, state.data); render(); scheduleFlush(); return; }
+    }
     const same = p.find((c) => c.type === change.type &&
-      ((c.type === 'block' && c.index === change.index) ||
-       (c.type === 'priority' && c.index === change.index) ||
-       (c.type === 'reflection' && c.key === change.key) ||
+      ((c.type === 'block' && c.id === change.id) ||
+       (c.type === 'priority' && c.index === change.index && c.date === change.date) ||
+       (c.type === 'reflection' && c.key === change.key && c.date === change.date) ||
        c.type === 'date'));
     if (same && change.type === 'block') Object.assign(same.fields, change.fields);
     else if (same) Object.assign(same, change);
@@ -186,9 +206,19 @@
   function applyLocal(c, d = state.data) {
     if (!d) return;
     if (c.type === 'block') {
-      const b = d.blocks[c.index];
+      const b = d.blocks.find((x) => x.id === c.id);
+      if (!b) return;
       Object.assign(b, c.fields);
+      if ('start' in c.fields || 'end' in c.fields) { b.minutes = durMin(b.start, b.end); sortBlocks(d.blocks); }
       b.alignment = alignment(b);
+    } else if (c.type === 'blockAdd') {
+      if (c.date && c.date !== d.date) return;
+      if (d.blocks.some((x) => x.id === c.id)) return;
+      const b = Object.assign({ id: c.id, category: '', planned: '', actual: '', status: '', reason: '', notes: '' }, c.fields);
+      b.minutes = durMin(b.start, b.end); b.alignment = alignment(b);
+      d.blocks.push(b); sortBlocks(d.blocks);
+    } else if (c.type === 'blockDel') {
+      d.blocks = d.blocks.filter((x) => x.id !== c.id);
     } else if (c.type === 'priority') {
       const p = d.priorities[c.index];
       if ('done' in c) p.done = c.done;
@@ -285,7 +315,7 @@
     return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   }
   const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const pendingFor = (i) => state.pending.some((c) => c.type === 'block' && c.index === i);
+  const pendingFor = (id) => state.pending.some((c) => (c.type === 'block' || c.type === 'blockAdd') && c.id === id);
 
   function render() {
     const d = state.data;
@@ -297,7 +327,7 @@
     $('#kpiFocus').textContent = m.avg ? m.avg.toFixed(1) : '–';
     $('#kpiFocus').closest('.kpi').hidden = !hasFocus();
     $('.kpis').classList.toggle('no-focus', !hasFocus());
-    $('#kpiDeep').textContent = m.deep + ' h';
+    $('#kpiDeep').textContent = fmtHrs(m.deep * 60) + ' h';
     $('#kpiDone').textContent = `${m.done} / ${m.logged}`;
 
     renderPriorities(d);
@@ -321,34 +351,42 @@
       </li>`).join('');
   }
 
-  function currentBlockIndex(d) {
-    return d.date === todayYmd() ? new Date().getHours() : -1;
+  function currentBlockId(d) {
+    if (d.date !== todayYmd()) return null;
+    const n = new Date(), now = n.getHours() * 60 + n.getMinutes();
+    const b = d.blocks.find((x) => { const st = toMin(x.start), len = blockMin(x); if (st == null) return false; const off = (now - st + 1440) % 1440; return off < len; });
+    return b ? b.id : null;
   }
 
   function renderTimeline(d) {
-    const now = currentBlockIndex(d);
+    const now = currentBlockId(d);
     const list = d.blocks.filter((b) => {
       if (state.filter === 'open') return !b.status;
-      if (state.filter === 'awake') return b.category !== 'Rest & Sleep';
+      if (state.filter === 'awake') return b.status !== NOT_COUNTED;
       return true;
     });
+    if (!d.blocks.length) {
+      $('#timeline').innerHTML = `<li class="card empty-day"><p><b>No plan for this day yet.</b></p>
+        <p class="muted small">${d.routineCount ? 'Fill it from your Routine tab, or add blocks one by one.' : 'Add your Routine in the sheet\'s Routine tab to fill days automatically, or add blocks here.'}</p>
+        <div class="row-btns">${d.routineCount || isDemo() ? '<button class="btn primary" type="button" id="fillRoutineBtn">Fill from routine</button>' : ''}<button class="btn ghost" type="button" id="addBlockBtn">Add a block</button></div></li>`;
+      return;
+    }
     $('#timeline').innerHTML = list.length ? list.map((b) => {
-      const [start, end] = (b.time || '').split(/\s*-\s*/);
-      const f = Number(b.focus) || 0;
-      const dots = b.focus && hasFocus() ? `<span class="dots" aria-label="Focus ${f} of 5">${'●'.repeat(f)}<span class="off">${'●'.repeat(5 - f)}</span></span>` : '';
       const pill = b.status ? `<span class="pill ${STATUS_CLASS(b.status)}">${esc(STATUS_LABEL[b.status] || b.status)}</span>` : '<span class="pill empty">Log</span>';
-      return `<li><button class="block ${CAT_CLASS[b.category] || ''} ${b.index === now ? 'now' : ''}" data-i="${b.index}" ${b.index === now ? 'id="nowBlock"' : ''}>
-        <span class="block-time">${esc(start)}<small>${esc(end || '')}</small></span>
+      const isNow = b.id === now;
+      return `<li><button class="block ${CAT_CLASS[b.category] || 'cat-other'} ${isNow ? 'now' : ''} ${b.status === NOT_COUNTED ? 'nc' : ''}" data-id="${esc(b.id)}" ${isNow ? 'id="nowBlock"' : ''}>
+        <span class="block-time">${esc(b.start || '–')}<small>${esc(b.end || '')}</small></span>
         <span class="block-body">
-          <span class="block-cat">${esc(b.category || 'Uncategorised')}${pendingFor(b.index) ? '<span class="pending-dot" title="Not synced yet"></span>' : ''}</span>
+          <span class="block-cat">${esc(b.category || 'Uncategorised')} · ${esc(fmtDur(blockMin(b)))}${pendingFor(b.id) ? '<span class="pending-dot" title="Not synced yet"></span>' : ''}</span>
           <div class="block-plan">${esc(b.planned || '—')}</div>
-          ${b.actual && b.actual !== b.planned ? `<div class="block-actual">✓ ${esc(b.actual)}</div>` : ''}
+          ${b.actual && b.actual !== b.planned ? `<div class="block-actual">Did: ${esc(b.actual)}</div>` : ''}
+          ${b.reason ? `<div class="block-actual">Why: ${esc(b.reason)}</div>` : ''}
         </span>
-        <span class="block-side">${pill}${dots}</span>
+        <span class="block-side">${pill}</span>
       </button></li>`;
-    }).join('') : '<li class="card muted">Nothing here – every block is logged. 🎉</li>';
+    }).join('') : '<li class="card muted">Nothing here, every block is logged.</li>';
 
-    if (!state.scrolledToNow && now >= 0) {
+    if (!state.scrolledToNow && now) {
       state.scrolledToNow = true;
       requestAnimationFrame(() => $('#nowBlock')?.scrollIntoView({ block: 'center' }));
     }
@@ -365,28 +403,32 @@
   }
 
   function renderStats(d) {
-    const cats = blockCats();
-    const max = Math.max(1, ...cats.map((c) => d.blocks.filter((b) => b.category === c).length));
+    const cats = blockCats().slice();
+    d.blocks.forEach((b) => { if (b.category && !cats.includes(b.category)) cats.push(b.category); });
+    const planOf = (c) => d.blocks.filter((b) => b.category === c).reduce((a, b) => a + blockMin(b), 0);
+    const doneOf = (c) => d.blocks.filter((b) => b.category === c && STATUS_WEIGHT[b.status] === 1).reduce((a, b) => a + blockMin(b), 0);
+    const used = cats.filter((c) => planOf(c) > 0);
+    const max = Math.max(1, ...used.map(planOf));
     let tp = 0, td = 0;
-    const rows = cats.map((c) => {
-      const planned = d.blocks.filter((b) => b.category === c).length;
-      const done = d.blocks.filter((b) => b.category === c && b.status === 'Completed').length;
+    const rows = used.map((c) => {
+      const planned = planOf(c), done = doneOf(c);
       tp += planned; td += done;
       return `<div class="stat-row ${CAT_CLASS[c] || 'cat-other'}"><span class="name">${esc(c)}</span>
         <div class="stack"><div class="planned" style="width:${planned / max * 100}%"></div><div class="done" style="width:${done / max * 100}%"></div></div>
-        <span class="val">${done}/${planned}h</span></div>`;
+        <span class="val">${fmtHrs(done)}/${fmtHrs(planned)}h</span></div>`;
     }).join('');
-    $('#catStats').innerHTML = rows + `<div class="stat-row"><span class="name">Total</span><span></span><span class="val"><b>${td}/${tp}h</b></span></div>
-      <div class="legend"><span><i></i>Completed</span><span><i class="light"></i>Planned</span></div>`;
+    $('#catStats').innerHTML = (rows || '<p class="muted small">No blocks yet.</p>') + `<div class="stat-row"><span class="name">Total</span><span></span><span class="val"><b>${fmtHrs(td)}/${fmtHrs(tp)}h</b></span></div>
+      <div class="legend"><span><i></i>Done</span><span><i class="light"></i>Planned</span></div>`;
 
-    const colors = { Completed: 'var(--ok)', Halfway: 'var(--half)', 'Half Done': 'var(--half)', Partial: 'var(--warn)', Rescheduled: 'var(--move)', Skipped: 'var(--bad)' };
+    const colors = { Done: 'var(--ok)', Partly: 'var(--half)', Missed: 'var(--bad)', Moved: 'var(--move)', 'Not Counted': 'var(--muted)' };
     const sts = blockStatuses().slice();
     d.blocks.forEach((b) => { if (b.status && !sts.includes(b.status)) sts.push(b.status); });
-    const smax = Math.max(1, ...sts.map((s) => d.blocks.filter((b) => b.status === s).length));
+    const hrsOf = (s) => d.blocks.filter((b) => b.status === s).reduce((a, b) => a + blockMin(b), 0);
+    const smax = Math.max(1, ...sts.map(hrsOf));
     $('#statusStats').innerHTML = sts.map((s) => {
-      const n = d.blocks.filter((b) => b.status === s).length;
-      return `<div class="stat-row" style="--cat:${colors[s] || 'var(--brand)'}"><span class="name">${esc(s)}</span>
-        <div class="stack"><div class="done" style="width:${n / smax * 100}%"></div></div><span class="val">${n} h</span></div>`;
+      const n = hrsOf(s);
+      return `<div class="stat-row" style="--cat:${colors[s] || 'var(--brand)'}"><span class="name">${esc(STATUS_LABEL[s] || s)}</span>
+        <div class="stack"><div class="done" style="width:${n / smax * 100}%"></div></div><span class="val">${fmtHrs(n)} h</span></div>`;
     }).join('');
   }
 
@@ -394,7 +436,7 @@
   // Saves the open day to the History tab and opens another one (its saved data, or a fresh day).
   async function openDay(ymd) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd || '') || (state.data && ymd === state.data.date)) return;
-    if (isDemo()) { queue({ type: 'date', value: ymd }); return; }
+    if (isDemo()) { const d = demoData(); d.date = ymd; d.blocks.forEach((b) => { b.status = b.status === NOT_COUNTED ? b.status : ''; b.actual = ''; b.reason = ''; }); state.data = d; save(LS.data, d); render(); toast('Opened ' + fmtDate(ymd) + ' (demo)'); return; }
     if (!navigator.onLine) { toast('Go online to change the day'); return; }
     toast('Opening ' + fmtDate(ymd) + '…');
     try {
@@ -407,9 +449,22 @@
       render(); toast('Opened ' + fmtDate(ymd));
       if ($('#view-calendar').classList.contains('active')) renderCalendar();
     } catch (e) {
-      if (/Unknown action/.test(e.message)) { queue({ type: 'date', value: ymd }); toast('Update the sheet script to keep each day\'s data'); }
-      else toast('Could not open day: ' + e.message);
+      toast('Could not open day: ' + e.message);
     } finally { state.syncing = false; setStatus(); }
+  }
+
+  async function fillFromRoutine() {
+    if (isDemo()) { const d = demoData(); d.date = state.data.date; state.data = d; save(LS.data, d); render(); return; }
+    if (!navigator.onLine) { toast('Go online to fill the day'); return; }
+    try {
+      if (state.pending.length) await flush();
+      state.syncing = true; setStatus();
+      state.writes = (state.writes || 0) + 1;
+      const { data } = await api('buildDay', { date: state.data.date });
+      state.data = data; state.lastError = ''; save(LS.data, data); render();
+      toast(data.blocks.length ? 'Filled from your routine' : 'Your Routine has nothing for this weekday');
+    } catch (e) { toast('Could not fill the day: ' + e.message); }
+    finally { state.syncing = false; setStatus(); }
   }
 
   /* ---------- Calendar: monthly & yearly rollups ---------- */
@@ -418,7 +473,7 @@
   const ymdOf = (y, m, d) => y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
   function calDays() {
     const map = {};
-    (cal.days || []).forEach((h) => { map[h.date] = h.b.map(([category, status]) => ({ category, status })); });
+    (cal.days || []).forEach((h) => { map[h.date] = h.b.map(([category, status, minutes]) => ({ category, status, minutes: minutes || 60, start: minutes ? 'x' : '' })); });
     if (state.data && /^\d{4}-\d{2}-\d{2}$/.test(state.data.date || '')) map[state.data.date] = state.data.blocks;
     const out = {};
     Object.keys(map).forEach((k) => { const blocks = map[k]; const m = metrics({ blocks }); out[k] = Object.assign(m, { blocks }); });
@@ -438,8 +493,8 @@
   function periodSummary(list) {
     const logged = list.filter((x) => x.logged);
     const adh = logged.length ? logged.reduce((a, x) => a + x.adherence, 0) / logged.length : 0;
-    const deep = list.reduce((a, x) => a + x.deep, 0);
-    const done = list.reduce((a, x) => a + x.done, 0);
+    const deep = Math.round(list.reduce((a, x) => a + x.deep, 0) * 10) / 10;
+    const done = Math.round(list.reduce((a, x) => a + (x.doneMin || 0), 0) / 6) / 10;
     return { days: logged.length, adh, deep, done };
   }
   function calKpis(sum) {
@@ -469,7 +524,7 @@
         html += '<button class="' + cls + '" data-ymd="' + k + '"' + (x && x.logged ? ' style="background:' + tint(x.adherence) + '"' : '') + '>' +
           '<span class="cal-num">' + d + '</span>' + (x && x.logged ? '<span class="cal-pct">' + Math.round(x.adherence * 100) + '%</span>' : '') + '</button>';
       }
-      html += '</div><p class="muted small cal-hint">Tap a day to open it. The day you leave is saved to the History tab first.</p></div>';
+      html += '</div><p class="muted small cal-hint">Tap a day to open it. A day with no blocks yet is filled from your Routine.</p></div>';
     } else {
       $('#calTitle').textContent = String(cal.y);
       Object.keys(days).forEach((k) => { if (+k.slice(0, 4) === cal.y) inPeriod.push(days[k]); });
@@ -491,14 +546,14 @@
     inPeriod.forEach((x) => x.blocks.forEach((b) => { if (b.category && !cats.includes(b.category)) cats.push(b.category); }));
     const rows = cats.map((c) => {
       let planned = 0, done = 0;
-      inPeriod.forEach((x) => x.blocks.forEach((b) => { if (b.category === c) { planned++; if (b.status === 'Completed') done++; } }));
-      return { c, planned, done };
+      inPeriod.forEach((x) => x.blocks.forEach((b) => { if (b.category === c) { planned += blockMin(b); if (STATUS_WEIGHT[b.status] === 1) done += blockMin(b); } }));
+      return { c, planned: Math.round(planned / 6) / 10, done: Math.round(done / 6) / 10 };
     }).filter((r) => r.planned);
     const max = Math.max(1, ...rows.map((r) => r.planned));
     $('#calCatTitle').textContent = 'Category hours · ' + (cal.mode === 'month' ? MONTHS[cal.m] : cal.y);
     $('#calCats').innerHTML = rows.length ? rows.map((r) => '<div class="stat-row ' + (CAT_CLASS[r.c] || 'cat-other') + '"><span class="name">' + esc(r.c) + '</span>' +
       '<div class="stack"><div class="planned" style="width:' + (r.planned / max * 100) + '%"></div><div class="done" style="width:' + (r.done / max * 100) + '%"></div></div>' +
-      '<span class="val">' + r.done + '/' + r.planned + 'h</span></div>').join('') + '<div class="legend"><span><i></i>Completed</span><span><i class="light"></i>Planned</span></div>'
+      '<span class="val">' + r.done + '/' + r.planned + 'h</span></div>').join('') + '<div class="legend"><span><i></i>Done</span><span><i class="light"></i>Planned</span></div>'
       : '<p class="muted small">No days in this period yet.</p>';
   }
   function bindCalendar() {
@@ -523,32 +578,59 @@
     if (isDemo()) return;
     try {
       const { history } = await api('history');
-      if (!history.length) return;
-      el.innerHTML = history.slice().reverse().map((h) => {
-        const pct = h.total ? h.completed / h.total : 0;
+      if (!history || !history.length || !history[0].b) return;
+      el.innerHTML = history.slice(-30).reverse().map((h) => {
+        const m = metrics({ blocks: h.b.map(([category, status, minutes]) => ({ category, status, minutes: minutes || 60 })) });
         return `<div class="hist-row"><span>${esc(fmtDate(h.date).replace(/, \d{4}$/, ''))}</span>
-          <div class="bar" style="margin:0"><div class="bar-fill" style="width:${pct * 100}%"></div></div>
-          <span class="val muted" style="text-align:right">${Math.round(pct * 100)}%${h.focusN && hasFocus() ? ' · ' + (h.focusSum / h.focusN).toFixed(1) : ''}</span></div>`;
-      }).join('') + '<div class="legend"><span>' + (hasFocus() ? 'Adherence % · avg focus' : 'Adherence %') + '</span></div>';
+          <div class="bar" style="margin:0"><div class="bar-fill" style="width:${m.adherence * 100}%"></div></div>
+          <span class="val muted" style="text-align:right">${m.logged ? Math.round(m.adherence * 100) + '%' : '–'}</span></div>`;
+      }).join('') + '<div class="legend"><span>Adherence % by minutes, last 30 days</span></div>';
     } catch (e) { /* keep placeholder */ }
   }
 
   /* ---------- Block editor ---------- */
-  function openEditor(i) {
-    const b = state.data.blocks[i];
-    state.editing = i;
+  // id = an existing block, or null for a new one.
+  function openEditor(id) {
+    const d = state.data;
+    let b = id ? d.blocks.find((x) => x.id === id) : null;
+    if (id && !b) return;
+    if (!b) {
+      // New block: start where the last block before "now" ends, else at the next full hour.
+      const n = new Date(), nowMin = d.date === todayYmd() ? n.getHours() * 60 : 9 * 60;
+      const ends = d.blocks.map((x) => toMin(x.end)).filter((x) => x != null && x <= nowMin + 60 && x >= nowMin - 180);
+      const st = ends.length ? Math.max(...ends) : nowMin;
+      b = { start: fromMin(st), end: fromMin(st + 60), category: '', planned: '', actual: '', status: '', reason: '', notes: '' };
+    }
+    state.editing = id || 'new';
     const f = $('#blockForm');
-    $('#sheetTitle').textContent = b.time.replace(' - ', ' – ');
     $('#blockCatBox').innerHTML = catBoxHTML('block', b.category || '');
     $('#statusSeg').innerHTML = blockStatuses().map((st) => '<button type="button" data-v="' + esc(st) + '">' + esc(STATUS_LABEL[st] || st) + '</button>').join('');
+    $('#reasonSeg').innerHTML = reasons().map((r) => '<button type="button" data-v="' + esc(r) + '">' + esc(r) + '</button>').join('');
+    f.elements.start.value = b.start || '';
+    f.elements.end.value = b.end || '';
     f.elements.planned.value = b.planned || '';
     f.elements.actual.value = b.actual || '';
     f.elements.notes.value = b.notes || '';
     setSeg('#statusSeg', b.status || '');
-    setSeg('#focusSeg', b.focus ? String(b.focus) : '');
-    $('#focusSeg').closest('.field').hidden = !hasFocus();
+    setSeg('#reasonSeg', b.reason || '');
+    $('#blockDelete').hidden = !id;
+    updateEditorTime();
+    updateReasonVisibility();
     $('#sheetBackdrop').hidden = false; $('#blockSheet').hidden = false;
     document.body.style.overflow = 'hidden';
+    if (!id) setTimeout(() => f.elements.planned.focus(), 50);
+  }
+  function updateEditorTime() {
+    const f = $('#blockForm'), st = f.elements.start.value, en = f.elements.end.value;
+    const m = durMin(st, en);
+    $('#sheetTitle').textContent = state.editing === 'new' ? 'New block' : (st && en ? st + ' – ' + en : 'Block');
+    $('#durLabel').textContent = st && en ? fmtDur(m) + (toMin(en) < toMin(st) ? ' (ends next day)' : '') : '';
+    $$('#lenChips button').forEach((x) => x.classList.toggle('on', Number(x.dataset.m) === m));
+  }
+  function updateReasonVisibility() {
+    const st = segValue('#statusSeg');
+    $('#reasonField').hidden = !NEEDS_REASON.includes(st);
+    $('#actualLabel').firstChild.textContent = NEEDS_REASON.includes(st) ? 'What did you actually do?' : 'Actual (only if different from plan)';
   }
   function closeEditor() {
     state.editing = null;
@@ -565,8 +647,8 @@
     const tab = ['reflect', 'stats', 'settings', 'calendar'].includes(name) ? 'more' : name;
     $('.eyebrow').textContent = { today: 'Plan vs. actual', agenda: 'Agenda', notes: 'Notes', calendar: 'Calendar' }[name] || 'Plan Tracker';
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tab));
-    const fabList = { agenda: 'agenda', notes: 'note' }[name];
-    $('#fab').hidden = !fabList || (fabList === 'agenda' ? !(listItems('todo') || listItems('date')) : !listItems(fabList));
+    const fabList = { today: 'block', agenda: 'agenda', notes: 'note' }[name];
+    $('#fab').hidden = !fabList || (fabList === 'block' ? false : fabList === 'agenda' ? !(listItems('todo') || listItems('date')) : !listItems(fabList));
     if (fabList) $('#fab').dataset.list = fabList;
     if (name === 'stats') loadHistory();
     if (name === 'calendar') openCalendar();
@@ -602,41 +684,61 @@
     }));
 
     $('#timeline').addEventListener('click', (e) => {
-      const btn = e.target.closest('.block'); if (btn) openEditor(Number(btn.dataset.i));
+      const btn = e.target.closest('.block'); if (btn) { openEditor(btn.dataset.id); return; }
+      if (e.target.id === 'addBlockBtn') openEditor(null);
+      if (e.target.id === 'fillRoutineBtn') fillFromRoutine();
     });
 
     // Priorities
     $('#priorities').addEventListener('change', (e) => {
       const i = Number(e.target.dataset.i);
-      if (e.target.type === 'checkbox') queue({ type: 'priority', index: i, done: e.target.checked });
+      if (e.target.type === 'checkbox') queue({ type: 'priority', index: i, done: e.target.checked, date: state.data.date });
     });
     let prTimer;
     $('#priorities').addEventListener('input', (e) => {
       if (e.target.type !== 'text') return;
       const i = Number(e.target.dataset.i), v = e.target.value;
-      clearTimeout(prTimer); prTimer = setTimeout(() => queue({ type: 'priority', index: i, text: v }), 500);
+      clearTimeout(prTimer); prTimer = setTimeout(() => queue({ type: 'priority', index: i, text: v, date: state.data.date }), 500);
     });
 
     // Editor
-    $('#statusSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSeg('#statusSeg', b.classList.contains('on') ? '' : b.dataset.v); });
-    $('#focusSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSeg('#focusSeg', b.classList.contains('on') ? '' : b.dataset.v); });
+    $('#statusSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { setSeg('#statusSeg', b.classList.contains('on') ? '' : b.dataset.v); updateReasonVisibility(); } });
+    $('#reasonSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSeg('#reasonSeg', b.classList.contains('on') ? '' : b.dataset.v); });
+    $('#lenChips').innerHTML = [15, 30, 45, 60, 90, 120, 180].map((m) => '<button type="button" data-m="' + m + '">' + (m < 60 ? m + 'm' : (m / 60) + 'h') + '</button>').join('');
+    $('#lenChips').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const f = $('#blockForm'), st = toMin(f.elements.start.value);
+      if (st == null) return;
+      f.elements.end.value = fromMin(st + Number(b.dataset.m)); updateEditorTime();
+    });
+    ['start', 'end'].forEach((k) => $('#blockForm').elements[k].addEventListener('input', updateEditorTime));
     $('#copyPlanBtn').addEventListener('click', () => {
-      const f = $('#blockForm'); f.elements.actual.value = f.elements.planned.value; setSeg('#statusSeg', 'Completed');
+      const f = $('#blockForm'); f.elements.actual.value = ''; setSeg('#statusSeg', 'Done'); setSeg('#reasonSeg', ''); updateReasonVisibility();
+    });
+    $('#blockDelete').addEventListener('click', () => {
+      const id = state.editing; if (!id || id === 'new') return;
+      if (!confirm('Delete this block?')) return;
+      closeEditor(); queue({ type: 'blockDel', id }); toast('Block deleted');
     });
     $('#blockForm').addEventListener('submit', (e) => {
       e.preventDefault();
-      const i = state.editing; if (i == null) return;
-      const f = e.target, b = state.data.blocks[i];
-      const focus = segValue('#focusSeg');
+      const id = state.editing; if (id == null) return;
+      const f = e.target;
+      const start = f.elements.start.value, end = f.elements.end.value;
+      if (!start || !end) { toast('Set a start and end time'); return; }
+      if (start === end) { toast('End must be after start'); return; }
+      const status = segValue('#statusSeg');
       const next = {
-        category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
-        status: segValue('#statusSeg'), notes: f.elements.notes.value.trim(),
+        start, end, category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
+        status, reason: NEEDS_REASON.includes(status) ? segValue('#reasonSeg') : '', notes: f.elements.notes.value.trim(),
       };
-      if (hasFocus()) next.focus = focus ? Number(focus) : null;
+      if (!next.planned) { toast('Give the block a planned task'); return; }
+      closeEditor();
+      if (id === 'new') { queue({ type: 'blockAdd', id: newId(), date: state.data.date, fields: next }); toast('Block added'); return; }
+      const b = state.data.blocks.find((x) => x.id === id); if (!b) return;
       const fields = {};
       Object.keys(next).forEach((k) => { if ((b[k] ?? '') !== (next[k] ?? '')) fields[k] = next[k]; });
-      closeEditor();
-      if (Object.keys(fields).length) { queue({ type: 'block', index: i, fields }); toast('Saved'); }
+      if (Object.keys(fields).length) { queue({ type: 'block', id, fields }); toast('Saved'); }
     });
     $('#sheetClose').addEventListener('click', closeEditor);
     $('#sheetBackdrop').addEventListener('click', closeEditor);
@@ -647,11 +749,11 @@
     $('#reflectForm').addEventListener('input', (e) => {
       const k = e.target.name; if (!REFLECT_KEYS.includes(k)) return;
       const v = e.target.value;
-      clearTimeout(rTimers[k]); rTimers[k] = setTimeout(() => queue({ type: 'reflection', key: k, value: v }), 600);
+      clearTimeout(rTimers[k]); rTimers[k] = setTimeout(() => queue({ type: 'reflection', key: k, value: v, date: state.data.date }), 600);
     });
     $('#energySeg').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
-      queue({ type: 'reflection', key: 'energy', value: `${b.dataset.v} / 5` });
+      queue({ type: 'reflection', key: 'energy', value: `${b.dataset.v} / 5`, date: state.data.date });
     });
 
     // Settings
@@ -683,27 +785,13 @@
       render(); setStatus(); showView('today');
     });
 
-    // New day
+    // Open a day (filled from Routine if it has no blocks yet)
     $('#newDayDate').value = todayYmd();
     $('#newDayBtn').addEventListener('click', async () => {
-      const date = $('#newDayDate').value; const keepPlan = $('#keepPlan').checked;
+      const date = $('#newDayDate').value;
       if (!date) return toast('Pick a date first');
-      if (!confirm(`Archive ${fmtDate(state.data.date)} to History and start ${fmtDate(date)}?`)) return;
-      if (isDemo()) {
-        const d = state.data;
-        d.blocks.forEach((b) => { b.actual = ''; b.status = ''; b.focus = null; b.notes = ''; b.alignment = ''; if (!keepPlan) b.planned = ''; });
-        d.priorities.forEach((p) => { p.done = false; });
-        REFLECT_KEYS.forEach((k) => { d.reflection[k] = ''; });
-        d.date = date; save(LS.data, d); render(); showView('today'); return toast('New day started (demo)');
-      }
-      const btn = $('#newDayBtn'); btn.disabled = true;
-      try {
-        await flush();
-        const { data } = await api('newDay', { date, keepPlan });
-        state.data = data; save(LS.data, data); state.scrolledToNow = false;
-        render(); showView('today'); toast('Archived. New day started.');
-      } catch (err) { toast('Failed: ' + err.message); }
-      finally { btn.disabled = false; }
+      if (state.data && date === state.data.date) { showView('today'); return; }
+      await openDay(date); showView('today');
     });
 
     window.addEventListener('online', () => { setStatus(); flush(); });
@@ -765,7 +853,8 @@
   function renderLists() {
     renderAgenda(); renderNotes();
     const active = ($('.view.active') || {}).id || '';
-    const fab = { 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active];
+    if (active === 'view-today') $('#fab').dataset.list = 'block';
+    const fab = { 'view-today': true, 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active];
     $('#fab').hidden = !fab || selecting();
   }
 
@@ -938,6 +1027,7 @@
     });
     const active = ($('.view.active') || {}).id || '';
     if (on) $('#fab').hidden = true;
+    else if (active === 'view-today') $('#fab').hidden = false;
     else if (active === 'view-agenda' || active === 'view-notes') $('#fab').hidden = !({ 'view-agenda': listItems('todo') || listItems('date'), 'view-notes': listItems('note') }[active]);
   }
   function toggleSel(list, row) {
@@ -1022,7 +1112,8 @@
     }));
     $('#noteSearch').addEventListener('input', renderNotes);
     $('#fab').addEventListener('click', () => {
-      const l = $('#fab').dataset.list;
+      const l = $('#fab').dataset.list || 'block';
+      if (l === 'block') return openEditor(null);
       if (l !== 'agenda') return openItem(l, null);
       const opts = [['todo', '✅', 'Task', 'Something to do, with priority and due date'], ['date', '📅', 'Important date', 'An event or deadline to count down to']]
         .filter(([k]) => listItems(k));
@@ -1189,6 +1280,10 @@
   bindCalendar();
   bindCategories();
   if (!state.config) { state.config = { demo: true }; }
+  // Data cached by v1 (24 fixed hourly rows) can't be edited by id: drop it and its queued block edits.
+  if (state.data && state.data.schema !== 2) state.data = isDemo() ? demoData() : null;
+  state.pending = state.pending.filter((c) => c.type !== 'block' || c.id);
+  save(LS.pending, state.pending);
   if (!state.data) state.data = isDemo() ? demoData() : null;
   render(); setStatus();
   refresh({ quiet: true });

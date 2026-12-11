@@ -1,56 +1,64 @@
 /**
- * Plan Tracker – sync backend for the PWA. Lives in its own file (PlanTracker.gs)
- * next to any other code in the project. It only adds two global names:
- * PlanTracker and doPost. The app talks to it with POST only, so your own doGet
- * (for example an HTML page) keeps working untouched.
+ * Plan Tracker v2 – sync backend for the PWA. Lives in its own file (PlanTracker.gs)
+ * next to any other code in the project. It adds these global names: PlanTracker,
+ * doPost, setupPlanTracker and planTrackerNightly. The app talks to it with POST only,
+ * so your own doGet (for example an HTML page) keeps working untouched.
  *
- * Setup:
- *  1. Sheet > Extensions > Apps Script > "+" > Script, name it PlanTracker.
- *  2. Paste this file and set TOKEN below. Remove any older copy of the Plan Tracker code.
- *  3. If another file already has a function doPost, delete the doPost at the bottom of
+ * Data lives in tabs:
+ *   Schedule Log  one row per block per day (Date, Start, End, Minutes, Category,
+ *                 Planned Task, Actual Task Done, Status, Reason, Notes, ID)
+ *   Routine       your usual week; each new day is filled from it
+ *   Days          one row per day: top 3 priorities and the end-of-day reflection
+ *   History       per-day summary (formulas)
+ *   Daily schedule  a read-only view of the Active Date (formulas)
+ *
+ * Setup / upgrade from v1:
+ *  1. Sheet > Extensions > Apps Script > open PlanTracker.gs, replace it with this file
+ *     and set TOKEN below (keep your existing token).
+ *  2. In the toolbar pick the function setupPlanTracker and press Run (allow access).
+ *     It converts Schedule Log to Start/End blocks (a hidden backup copy is kept),
+ *     creates Routine and Days, rewrites the History and Daily schedule formulas and
+ *     adds a nightly job that fills each new day from Routine. Safe to run again.
+ *  3. Deploy > Manage deployments > Edit > Version: New version > Deploy.
+ *  4. If another file already has a function doPost, delete the doPost at the bottom of
  *     this file and add this as the FIRST line inside your doPost instead:
  *       if (PlanTracker.isApiRequest(e)) return PlanTracker.handlePost(e);
- *  4. Deploy > Manage deployments > Edit > New version > Deploy
- *     (Execute as: Me, Who has access: Anyone).
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
+  const VERSION = '2.0.0';
+  const TZ = 'Asia/Calcutta';
 
-  const SHEET_NAME = 'Daily schedule';
-  const HISTORY_NAME = 'History';
-  const FIRST_ROW = 10;          // 00:00 block
-  const BLOCKS = 24;
+  const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
+  const LOG_HEAD = ['Date', 'Start', 'End', 'Minutes', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Reason', 'Notes', 'ID'];
+  const LOG_KEYS = ['date', 'start', 'end', 'minutes', 'category', 'planned', 'actual', 'status', 'reason', 'notes', 'id'];
+  const ROUTINE_HEAD = ['Days', 'Start', 'End', 'Category', 'Task', 'Counts'];
+  const DAYS_HEAD = ['Date', 'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
+    'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy (1-5)'];
   const REFLECTION_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
-  const CATEGORIES = ['Deep Work', 'Shallow Work', 'Meetings', 'Health & Fitness', 'Rest & Sleep', 'Personal', 'Learning'];
-  const STATUSES = ['Completed', 'Partial', 'Rescheduled', 'Skipped'];
+  const CATEGORIES = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
+  const STATUSES = ['Done', 'Partly', 'Missed', 'Moved', 'Not Counted'];
+  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Other'];
+  const OLD_STATUS = { Completed: 'Done', Halfway: 'Partly', 'Half Done': 'Partly', Partial: 'Partly', Skipped: 'Missed', Rescheduled: 'Moved' };
+  // Template sample notes that came with the original sheet; cleared during setup.
+  const TEMPLATE_NOTES = ['Energized start', 'Zero notifications helped', 'Need tighter agenda', 'Take real break tomorrow',
+    'Interrupted by ad-hoc call', 'Move urgent emails earli', 'Move urgent emails earlier'];
+  const DEFAULT_ROUTINE = [
+    ['Daily', '23:30', '06:00', 'Rest & Sleep', 'Sleep', 'No'],
+    ['Daily', '06:00', '07:00', 'Personal', 'Be ready, Yoga', 'Yes'],
+    ['Daily', '07:00', '08:00', 'Personal', 'Pooja', 'Yes'],
+    ['Daily', '08:00', '08:30', 'Personal', 'Breakfast', 'No'],
+    ['Mon-Sat', '08:30', '13:00', 'Learning', 'GD & T', 'Yes'],
+    ['Daily', '13:00', '14:00', 'Personal', 'Lunch & break', 'No'],
+    ['Mon-Sat', '14:00', '15:00', 'Learning', 'GD & T', 'Yes'],
+    ['Mon-Sat', '15:00', '17:00', 'Deep Work', 'Job applications', 'Yes'],
+    ['Daily', '17:00', '19:00', 'Seva', 'Seva', 'Yes'],
+    ['Daily', '19:00', '20:00', 'Family', 'Dinner & family time', 'No'],
+    ['Daily', '20:00', '23:00', 'Seva', 'Dhun & Sabha', 'Yes'],
+    ['Daily', '23:00', '23:30', 'Personal', 'Darshan & next day planning', 'Yes'],
+  ];
 
-  // Columns (1-based): B time, C category, D planned, E actual, F status, G focus, H alignment (formula), I notes
-  const COL = { time: 2, category: 3, planned: 4, actual: 5, status: 6, focus: 7, alignment: 8, notes: 9 };
-
-  // Find the schedule's columns by their headers in row 9, so adding, removing or moving a
-  // column in the sheet (e.g. dropping Focus) doesn't break the app. COL is the fallback.
-  const HEADER_ROW = 9;
-  const HEADER_MATCH = { time: 'time block', category: 'category', planned: 'planned', actual: 'actual',
-    status: 'status', focus: 'focus', alignment: 'alignment', notes: 'reflection' };
-  let colsCache_ = null;
-  function cols_(sh) {
-    if (colsCache_) return colsCache_;
-    const width = Math.min(sh.getLastColumn(), 10); // the block table sits left of the side panels (K onwards)
-    const heads = sh.getRange(HEADER_ROW, 1, 1, width).getDisplayValues()[0].map(function (h) { return String(h).trim().toLowerCase(); });
-    const map = {};
-    let found = 0;
-    Object.keys(HEADER_MATCH).forEach(function (k) {
-      const i = heads.findIndex(function (h) { return h.indexOf(HEADER_MATCH[k]) === 0; });
-      map[k] = i >= 0 ? i + 1 : null;
-      if (i >= 0) found++;
-    });
-    if (found < 4) Object.keys(COL).forEach(function (k) { map[k] = COL[k]; }); // headers not recognised
-    if (!map.notes) { const n = heads.findIndex(function (h) { return h.indexOf('notes') >= 0; }); map.notes = n >= 0 ? n + 1 : null; }
-    colsCache_ = map;
-    return map;
-  }
-
-  // Extra tabs. Data rows 8-25 (the tabs' formulas cover exactly these rows).
+  // To-Do, Important Dates and Notes tabs. Data rows 8-25 (the tabs' formulas cover exactly these rows).
   const LIST_FIRST = 8, LIST_ROWS = 18;
   const LISTS = {
     todo: { sheet: 'To-Do List', key: 'task', bools: ['done'], dates: ['due'], readonly: [],
@@ -60,7 +68,13 @@ const PlanTracker = (() => {
     note: { sheet: 'Notes', key: 'title', bools: ['pin'], dates: ['date'], readonly: [],
       cols: { date: 2, title: 3, category: 4, pin: 5, details: 6 } },
   };
+  const CAT_COL = { todo: 10, date: 9, note: 8 };
 
+  const ss_ = () => SpreadsheetApp.getActive();
+  const tz_ = () => ss_().getSpreadsheetTimeZone();
+  const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+
+  /* ---------- Request handling ---------- */
   function handlePost(e) {
     let body = {};
     try { body = JSON.parse(e.postData.contents || '{}'); } catch (err) { return json_({ ok: false, error: 'Bad JSON' }); }
@@ -72,6 +86,7 @@ const PlanTracker = (() => {
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
+      if (!ss_().getSheetByName(DAYS) || !isNewLog_()) throw new Error('Run setupPlanTracker once in the Apps Script editor, then redeploy');
       const action = req.action || 'get';
       if (action === 'get') return json_({ ok: true, data: read_() });
       if (action === 'update') {
@@ -79,8 +94,15 @@ const PlanTracker = (() => {
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
-      if (action === 'newDay' || action === 'switchDay') {
-        switchDay_(req.date, req.keepPlan !== false);
+      if (action === 'switchDay' || action === 'newDay') {
+        if (!isYmd(req.date)) throw new Error('Bad date');
+        setDate_(req.date);
+        if (req.build !== false) buildDay_(req.date);
+        SpreadsheetApp.flush();
+        return json_({ ok: true, data: read_() });
+      }
+      if (action === 'buildDay') {
+        buildDay_(req.date || activeDate_());
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
@@ -93,38 +115,241 @@ const PlanTracker = (() => {
     }
   }
 
-  function sheet_() {
-    const sh = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
-    if (!sh) throw new Error('Tab "' + SHEET_NAME + '" not found');
+  /* ---------- Small helpers ---------- */
+  function sheet_(name) {
+    const sh = ss_().getSheetByName(name);
+    if (!sh) throw new Error('Tab "' + name + '" not found');
     return sh;
   }
+  function toDate_(ymd) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+    // Midnight in the SPREADSHEET's time zone (the script's own zone may differ).
+    return m ? Utilities.parseDate(m[0] + ' 00:00', tz_(), 'yyyy-MM-dd HH:mm') : '';
+  }
+  function ymdOf_(v, disp) {
+    if (v instanceof Date) return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
+    const s = String(disp != null && disp !== '' ? disp : v || '').trim();
+    return isYmd(s) ? s : '';
+  }
+  /** "8:30", "08:30", "8:30 AM" -> "08:30"; '' if not a time. */
+  function hhmm_(s) {
+    const m = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?$/.exec(String(s == null ? '' : s).trim());
+    if (!m) return '';
+    let h = Number(m[1]);
+    const ap = (m[3] || '').toLowerCase();
+    if (ap === 'pm' && h < 12) h += 12;
+    if (ap === 'am' && h === 12) h = 0;
+    if (h > 24 || Number(m[2]) > 59) return '';
+    return ('0' + (h % 24)).slice(-2) + ':' + m[2];
+  }
+  /** "08:30" -> fraction of a day, as Sheets stores times. */
+  function dayFrac_(s) {
+    const t = hhmm_(s);
+    if (!t) return '';
+    return (Number(t.slice(0, 2)) * 60 + Number(t.slice(3))) / 1440;
+  }
+  function minutesBetween_(a, b) {
+    const x = hhmm_(a), y = hhmm_(b);
+    if (!x || !y) return 0;
+    const d = (Number(y.slice(0, 2)) * 60 + Number(y.slice(3))) - (Number(x.slice(0, 2)) * 60 + Number(x.slice(3)));
+    return d < 0 ? d + 1440 : d;
+  }
+  function newId_() { return 'b' + Utilities.getUuid().replace(/-/g, '').slice(0, 9); }
 
-  function read_() {
-    const sh = sheet_();
-    const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
-    const dateVal = sh.getRange('C3').getValue();
-    const date = dateVal instanceof Date ? Utilities.formatDate(dateVal, tz, 'yyyy-MM-dd') : String(dateVal || '');
-    const C = cols_(sh);
-    const lastCol = Math.max.apply(null, Object.keys(C).map(function (k) { return C[k] || 1; }));
-    const rows = sh.getRange(FIRST_ROW, 1, BLOCKS, lastCol).getDisplayValues();
-    const at = function (r, k) { return C[k] ? r[C[k] - 1] : ''; };
-    const blocks = rows.map(function (r, i) {
-      const f = at(r, 'focus');
-      return {
-        index: i, time: at(r, 'time'), category: at(r, 'category'), planned: at(r, 'planned'), actual: at(r, 'actual'),
-        status: at(r, 'status'), focus: (!C.focus || f === '' || isNaN(Number(f))) ? null : Number(f),
-        alignment: at(r, 'alignment'), notes: at(r, 'notes')
-      };
+  /* ---------- Schedule Log ---------- */
+  function isNewLog_() {
+    const sh = ss_().getSheetByName(LOG);
+    if (!sh || sh.getLastColumn() < 3) return false;
+    const heads = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    return heads.indexOf('start') >= 0 && heads.indexOf('id') >= 0;
+  }
+  /** Column numbers of the Log, found by header so the user can move columns. */
+  function logCols_(sh) {
+    const heads = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), LOG_HEAD.length)).getDisplayValues()[0]
+      .map(function (h) { return String(h).trim().toLowerCase(); });
+    const c = {};
+    LOG_KEYS.forEach(function (k, i) {
+      const want = LOG_HEAD[i].toLowerCase();
+      let j = heads.indexOf(want);
+      if (j < 0 && k === 'actual') j = heads.findIndex(function (h) { return h.indexOf('actual') === 0; });
+      if (j < 0 && k === 'planned') j = heads.findIndex(function (h) { return h.indexOf('planned') === 0; });
+      c[k] = j >= 0 ? j + 1 : i + 1;
     });
-    const pr = sh.getRange('K6:L8').getValues();
-    const priorities = pr.map(function (r) { return { done: r[0] === true, text: String(r[1] || '') }; });
-    const ref = sh.getRange('L11:L15').getDisplayValues().map(function (r) { return r[0]; });
-    const reflection = {};
-    REFLECTION_KEYS.forEach(function (k, i) { reflection[k] = ref[i]; });
+    return c;
+  }
+  /** All log rows as objects (display values), with their sheet row number. */
+  function logRows_() {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const last = sh.getLastRow();
+    if (last < 2) return { sh: sh, C: C, rows: [] };
+    const width = Math.max.apply(null, LOG_KEYS.map(function (k) { return C[k]; }));
+    const rng = sh.getRange(2, 1, last - 1, width);
+    const vals = rng.getValues(), disp = rng.getDisplayValues();
+    const rows = [];
+    vals.forEach(function (r, i) {
+      const o = { row: i + 2 };
+      LOG_KEYS.forEach(function (k) { o[k] = String(disp[i][C[k] - 1] == null ? '' : disp[i][C[k] - 1]).trim(); });
+      o.date = ymdOf_(r[C.date - 1], disp[i][C.date - 1]);
+      o.start = hhmm_(o.start); o.end = hhmm_(o.end);
+      o.minutes = o.minutes !== '' && !isNaN(Number(o.minutes)) ? Number(o.minutes) : minutesBetween_(o.start, o.end);
+      if (o.date) rows.push(o);
+    });
+    return { sh: sh, C: C, rows: rows };
+  }
+  function blockOut_(o) {
+    return { id: o.id, start: o.start, end: o.end, minutes: o.minutes, category: o.category, planned: o.planned,
+      actual: o.actual, status: o.status, reason: o.reason, notes: o.notes };
+  }
+  /** Writes one log row. Never touches the Minutes column (it is an array formula). */
+  function writeLogRow_(sh, C, row, fields) {
+    Object.keys(fields).forEach(function (k) {
+      if (!C[k] || k === 'minutes' || k === 'row') return;
+      let v = fields[k];
+      if (k === 'date') v = toDate_(v);
+      else if (k === 'start' || k === 'end') v = dayFrac_(v);
+      else v = String(v == null ? '' : v);
+      const cell = sh.getRange(row, C[k]);
+      cell.setValue(v);
+      if (k === 'start' || k === 'end') cell.setNumberFormat('HH:mm');
+      if (k === 'date') cell.setNumberFormat('yyyy-mm-dd');
+    });
+  }
+  function findRowById_(sh, C, id) {
+    const last = sh.getLastRow();
+    if (!id || last < 2) return 0;
+    const ids = sh.getRange(2, C.id, last - 1, 1).getDisplayValues();
+    for (let i = 0; i < ids.length; i++) if (String(ids[i][0]).trim() === String(id)) return i + 2;
+    return 0;
+  }
+  function addBlock_(ymd, fields) {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const id = fields.id || newId_();
+    if (findRowById_(sh, C, id)) return updateBlock_(id, fields); // a retried add
+    const row = Math.max(sh.getLastRow(), 1) + 1;
+    const f = Object.assign({}, fields, { date: ymd, id: id });
+    writeLogRow_(sh, C, row, f);
+    return id;
+  }
+  function updateBlock_(id, fields) {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const row = findRowById_(sh, C, id);
+    if (!row) return; // deleted elsewhere: ignore
+    const f = Object.assign({}, fields); delete f.id; delete f.date;
+    writeLogRow_(sh, C, row, f);
+  }
+  function deleteBlock_(id) {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const row = findRowById_(sh, C, id);
+    if (row) sh.deleteRow(row);
+  }
+
+  /* ---------- Routine ---------- */
+  const DOW = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  function dowOf_(ymd) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
+  }
+  /** "Daily", "Weekdays", "Weekends", "Mon-Sat", "Mon, Wed, Fri" ... */
+  function dayMatches_(spec, dow) {
+    const s = String(spec || '').trim().toLowerCase();
+    if (!s || s === 'daily' || s === 'every day' || s === 'everyday' || s === 'all') return true;
+    if (s === 'weekdays' || s === 'weekday') return dow >= 1 && dow <= 5;
+    if (s === 'weekends' || s === 'weekend') return dow === 0 || dow === 6;
+    return s.split(/[,;\/]+/).some(function (part) {
+      const p = part.trim();
+      const r = /^([a-z]{3})[a-z]*\s*(?:-|to)\s*([a-z]{3})[a-z]*$/.exec(p);
+      if (r) {
+        let a = DOW.indexOf(r[1]), b = DOW.indexOf(r[2]);
+        if (a < 0 || b < 0) return false;
+        for (let i = a, n = 0; n < 7; i = (i + 1) % 7, n++) { if (i === dow) return true; if (i === b) break; }
+        return false;
+      }
+      return DOW.indexOf(p.slice(0, 3)) === dow;
+    });
+  }
+  function routineRows_() {
+    const sh = ss_().getSheetByName(ROUTINE);
+    if (!sh || sh.getLastRow() < 2) return [];
+    return sh.getRange(2, 1, sh.getLastRow() - 1, ROUTINE_HEAD.length).getDisplayValues()
+      .map(function (r) { return { days: r[0], start: hhmm_(r[1]), end: hhmm_(r[2]), category: String(r[3]).trim(), task: String(r[4]).trim(), counts: String(r[5]).trim() }; })
+      .filter(function (r) { return r.task && r.start && r.end; });
+  }
+  /** Fills a day from Routine, only if the day has no blocks yet. Returns the number added. */
+  function buildDay_(ymd) {
+    if (!isYmd(ymd)) throw new Error('Bad date');
+    const L = logRows_();
+    if (L.rows.some(function (r) { return r.date === ymd; })) return 0;
+    const dow = dowOf_(ymd);
+    const todo = routineRows_().filter(function (r) { return dayMatches_(r.days, dow); })
+      .sort(function (a, b) { return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; });
+    if (!todo.length) return 0;
+    const sh = L.sh, C = L.C;
+    const start = Math.max(sh.getLastRow(), 1) + 1;
+    // Write column by column (the Minutes column must stay empty for its array formula).
+    const put = function (k, fn, fmt) {
+      if (!C[k]) return;
+      const r = sh.getRange(start, C[k], todo.length, 1);
+      r.setValues(todo.map(function (x) { return [fn(x)]; }));
+      if (fmt) r.setNumberFormat(fmt);
+    };
+    const d = toDate_(ymd);
+    put('date', function () { return d; }, 'yyyy-mm-dd');
+    put('start', function (x) { return dayFrac_(x.start); }, 'HH:mm');
+    put('end', function (x) { return dayFrac_(x.end); }, 'HH:mm');
+    put('category', function (x) { return x.category; });
+    put('planned', function (x) { return x.task; });
+    put('actual', function () { return ''; });
+    put('status', function (x) { return /^(no|n|false)$/i.test(x.counts) ? 'Not Counted' : ''; });
+    put('reason', function () { return ''; });
+    put('notes', function () { return ''; });
+    put('id', function () { return newId_(); });
+    return todo.length;
+  }
+
+  /* ---------- Days (priorities + reflection) ---------- */
+  function daysRow_(ymd, create) {
+    const sh = sheet_(DAYS), last = sh.getLastRow();
+    if (last >= 2) {
+      const r = sh.getRange(2, 1, last - 1, 1);
+      const v = r.getValues(), dsp = r.getDisplayValues();
+      for (let i = 0; i < v.length; i++) if (ymdOf_(v[i][0], dsp[i][0]) === ymd) return { sh: sh, row: i + 2 };
+    }
+    if (!create) return { sh: sh, row: 0 };
+    const row = Math.max(last, 1) + 1;
+    sh.getRange(row, 1, 1, DAYS_HEAD.length).setValues([[toDate_(ymd), '', false, '', false, '', false, '', '', '', '', '']]);
+    sh.getRange(row, 1).setNumberFormat('yyyy-mm-dd');
+    return { sh: sh, row: row };
+  }
+  function readDay_(ymd) {
+    const out = { priorities: [0, 1, 2].map(function () { return { done: false, text: '' }; }), reflection: {} };
+    REFLECTION_KEYS.forEach(function (k) { out.reflection[k] = ''; });
+    const d = daysRow_(ymd, false);
+    if (!d.row) return out;
+    const v = d.sh.getRange(d.row, 1, 1, DAYS_HEAD.length).getValues()[0];
+    const s = d.sh.getRange(d.row, 1, 1, DAYS_HEAD.length).getDisplayValues()[0];
+    out.priorities = [0, 1, 2].map(function (i) { return { text: s[1 + i * 2], done: v[2 + i * 2] === true || String(v[2 + i * 2]).toUpperCase() === 'TRUE' }; });
+    REFLECTION_KEYS.forEach(function (k, i) { out.reflection[k] = s[7 + i]; });
+    if (out.reflection.energy !== '' && !isNaN(Number(out.reflection.energy))) out.reflection.energy = Number(out.reflection.energy) + ' / 5';
+    return out;
+  }
+
+  /* ---------- Reading ---------- */
+  function activeDate_() {
+    const sh = sheet_(VIEW);
+    const v = sh.getRange('C3').getValue();
+    return ymdOf_(v, sh.getRange('C3').getDisplayValue()) || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+  }
+  function read_() {
+    const date = activeDate_();
+    const L = logRows_();
+    const blocks = L.rows.filter(function (r) { return r.date === date; })
+      .sort(function (a, b) { return (a.start || '99') < (b.start || '99') ? -1 : (a.start || '99') > (b.start || '99') ? 1 : a.row - b.row; })
+      .map(blockOut_);
+    const day = readDay_(date);
     const lists = {};
-    Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name, tz); });
-    return { date: date, blocks: blocks, priorities: priorities, reflection: reflection, lists: lists,
-      options: options_(sh), hasFocus: !!C.focus, updatedAt: new Date().toISOString() };
+    Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name); });
+    return { version: VERSION, schema: 2, date: date, blocks: blocks, priorities: day.priorities, reflection: day.reflection,
+      lists: lists, options: options_(L), hasFocus: false, routineCount: routineRows_().length, updatedAt: new Date().toISOString() };
   }
 
   /** Values of a cell's dropdown (list or range rule), or null. */
@@ -140,10 +365,14 @@ const PlanTracker = (() => {
       return out ? out.map(String).filter(function (x) { return x.trim() !== ''; }) : null;
     } catch (err) { return null; }
   }
-
-  function options_(sh) {
-    const C = cols_(sh);
-    const o = { blockCategories: C.category ? dropdown_(sh.getRange(FIRST_ROW, C.category)) : null, blockStatuses: C.status ? dropdown_(sh.getRange(FIRST_ROW, C.status)) : null };
+  function blockCategories_(L) {
+    let list = dropdown_(L.sh.getRange(2, L.C.category)) || CATEGORIES.slice();
+    L.rows.forEach(function (r) { if (r.category && list.indexOf(r.category) < 0) list.push(r.category); });
+    return list;
+  }
+  function options_(L) {
+    const o = { blockCategories: blockCategories_(L), blockStatuses: dropdown_(L.sh.getRange(2, L.C.status)) || STATUSES.slice(),
+      reasons: dropdown_(L.sh.getRange(2, L.C.reason)) || REASONS.slice() };
     const t = listSheet_('todo'), d = listSheet_('date'), n = listSheet_('note');
     if (t) { o.todoCategories = dropdown_(t.getRange(LIST_FIRST, 4)); o.todoPriorities = dropdown_(t.getRange(LIST_FIRST, 5)); o.todoStatuses = dropdown_(t.getRange(LIST_FIRST, 7)); }
     if (d) o.dateCategories = dropdown_(d.getRange(LIST_FIRST, 5));
@@ -151,13 +380,50 @@ const PlanTracker = (() => {
     return o;
   }
 
+  /* ---------- Writing ---------- */
+  function apply_(c) {
+    if (c.type === 'blockAdd') {
+      addBlock_(isYmd(c.date) ? c.date : activeDate_(), Object.assign({}, c.fields || {}, { id: c.id }));
+    } else if (c.type === 'block') {
+      if (!c.id) return; // a change queued by the old app (by row index): can't be applied safely
+      updateBlock_(c.id, c.fields || {});
+    } else if (c.type === 'blockDel') {
+      deleteBlock_(c.id);
+    } else if (c.type === 'priority') {
+      const i = Number(c.index);
+      if (!(i >= 0 && i < 3)) throw new Error('Bad priority index');
+      const d = daysRow_(isYmd(c.date) ? c.date : activeDate_(), true);
+      if ('text' in c) d.sh.getRange(d.row, 2 + i * 2).setValue(String(c.text));
+      if ('done' in c) d.sh.getRange(d.row, 3 + i * 2).setValue(!!c.done);
+    } else if (c.type === 'reflection') {
+      const i = REFLECTION_KEYS.indexOf(c.key);
+      if (i < 0) throw new Error('Bad reflection key');
+      const d = daysRow_(isYmd(c.date) ? c.date : activeDate_(), true);
+      let v = String(c.value == null ? '' : c.value);
+      if (c.key === 'energy') { const n = parseInt(v, 10); v = isNaN(n) ? '' : n; }
+      d.sh.getRange(d.row, 8 + i).setValue(v);
+    } else if (c.type === 'date') {
+      setDate_(c.value);
+    } else if (c.type === 'list' || c.type === 'listClear') {
+      applyList_(c);
+    } else if (c.type === 'category') {
+      applyCategory_(c);
+    }
+  }
+
+  function setDate_(ymd) {
+    if (!isYmd(ymd)) throw new Error('Bad date');
+    const cell = sheet_(VIEW).getRange('C3');
+    cell.setValue(toDate_(ymd));
+    cell.setNumberFormat('yyyy-mm-dd');
+  }
+
   function listSheet_(name) {
     const cfg = LISTS[name];
     if (!cfg) throw new Error('Unknown list');
-    return SpreadsheetApp.getActive().getSheetByName(cfg.sheet);
+    return ss_().getSheetByName(cfg.sheet);
   }
-
-  function readList_(name, tz) {
+  function readList_(name) {
     const cfg = LISTS[name], sh = listSheet_(name);
     if (!sh) return null; // tab missing: the app hides that screen
     const fields = Object.keys(cfg.cols);
@@ -170,49 +436,13 @@ const PlanTracker = (() => {
       fields.forEach(function (f) {
         const c = cfg.cols[f] - 2, v = r[c];
         if (cfg.bools.indexOf(f) >= 0) item[f] = v === true;
-        else if (cfg.dates.indexOf(f) >= 0) item[f] = v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(disp[i][c] || '');
+        else if (cfg.dates.indexOf(f) >= 0) item[f] = v instanceof Date ? Utilities.formatDate(v, tz_(), 'yyyy-MM-dd') : String(disp[i][c] || '');
         else item[f] = disp[i][c];
       });
       if (String(item[cfg.key] || '').trim() !== '') items.push(item);
     });
     return items;
   }
-
-  function apply_(c) {
-    const sh = sheet_();
-    if (c.type === 'block') {
-      const i = Number(c.index);
-      if (!(i >= 0 && i < BLOCKS)) throw new Error('Bad block index');
-      const row = FIRST_ROW + i, C = cols_(sh);
-      Object.keys(c.fields || {}).forEach(function (f) {
-        let v = c.fields[f];
-        if (f === 'alignment' || f === 'time' || !C[f]) return; // alignment is a formula; time is fixed; skip missing columns
-        if (f === 'focus') v = (v === null || v === '') ? '' : Math.max(1, Math.min(5, Math.round(Number(v))));
-        sh.getRange(row, C[f]).setValue(v);
-      });
-    } else if (c.type === 'priority') {
-      const i = Number(c.index);
-      if (!(i >= 0 && i < 3)) throw new Error('Bad priority index');
-      if ('done' in c) sh.getRange(6 + i, 11).setValue(!!c.done);
-      if ('text' in c) sh.getRange(6 + i, 12).setValue(String(c.text));
-    } else if (c.type === 'reflection') {
-      const i = REFLECTION_KEYS.indexOf(c.key);
-      if (i < 0) throw new Error('Bad reflection key');
-      sh.getRange(11 + i, 12).setValue(String(c.value));
-    } else if (c.type === 'date') {
-      setDate_(sh, c.value);
-    } else if (c.type === 'list' || c.type === 'listClear') {
-      applyList_(c);
-    } else if (c.type === 'category') {
-      applyCategory_(c);
-    }
-  }
-
-  function toDate_(ymd) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
-    return m ? Utilities.parseDate(m[0] + ' 00:00', SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm') : '';
-  }
-
   function applyList_(c) {
     const cfg = LISTS[c.list], sh = listSheet_(c.list);
     if (!sh) throw new Error('Tab for ' + c.list + ' not found');
@@ -235,22 +465,17 @@ const PlanTracker = (() => {
       sh.getRange(row, cfg.cols[f]).setValue(v);
     });
   }
-
-  // Category lists: Daily schedule uses a dropdown rule on C10:C33; the other tabs keep
+  // Block categories are a dropdown on Schedule Log (and Routine); the other tabs keep
   // their categories in a column (To-Do J, Important Dates I, Notes H, rows 8-25).
-  const CAT_COL = { todo: 10, date: 9, note: 8 };
   function applyCategory_(c) {
     const value = String(c.value || '').trim();
     if (!value) throw new Error('Empty category');
     if (c.scope === 'block') {
-      const sh = sheet_();
-      const catCol = cols_(sh).category || COL.category;
-      let list = dropdown_(sh.getRange(FIRST_ROW, catCol)) || CATEGORIES.slice();
-      list = list.filter(function (x) { return x !== value; });
+      const L = logRows_();
+      let list = (dropdown_(L.sh.getRange(2, L.C.category)) || CATEGORIES.slice()).filter(function (x) { return x !== value; });
       if (c.op === 'add') list.push(value);
       if (!list.length) throw new Error('Keep at least one category');
-      const rule = SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
-      sh.getRange(FIRST_ROW, catCol, BLOCKS, 1).setDataValidation(rule);
+      setCategoryRules_(list);
       return;
     }
     const col = CAT_COL[c.scope], sh = listSheet_(c.scope);
@@ -263,145 +488,275 @@ const PlanTracker = (() => {
     for (let i = 0; i < LIST_ROWS; i++) out.push([list[i] || '']);
     range.setValues(out);
   }
-
-  function setDate_(sh, ymd) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
-    if (!m) throw new Error('Bad date');
-    // Build midnight in the SPREADSHEET's time zone. new Date(y, m, d) uses the script's
-    // time zone, which can differ and shift the date by a day (and add a time part).
-    sh.getRange('C3').setValue(toDate_(m[0]));
+  function listRule_(list) {
+    return SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(true).build();
+  }
+  function setCategoryRules_(list) {
+    const log = sheet_(LOG), C = logCols_(log);
+    log.getRange(2, C.category, log.getMaxRows() - 1, 1).setDataValidation(listRule_(list));
+    const r = ss_().getSheetByName(ROUTINE);
+    if (r) r.getRange(2, 4, r.getMaxRows() - 1, 1).setDataValidation(listRule_(list));
   }
 
-  // ---------- Day history ----------
-  // The "Daily schedule" tab holds one day. Every day you leave (by changing the date) is saved
-  // to the History tab, 24 rows per day, and loaded back when you return to that date.
-  const HIST_HEADERS = ['Date', 'Time Block', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Focus (1-5)', 'Alignment', 'Reflection Notes',
-    'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
-    'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy'];
-
-  function histSheet_(create) {
-    const ss = SpreadsheetApp.getActive();
-    let hist = ss.getSheetByName(HISTORY_NAME);
-    if (!hist && create) {
-      hist = ss.insertSheet(HISTORY_NAME);
-      hist.appendRow(HIST_HEADERS);
-      hist.setFrozenRows(1);
-      hist.getRange('A:A').setNumberFormat('@');
-    }
-    return hist;
-  }
-
-  function histYmd_(v, tz) {
-    return v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').trim();
-  }
-
-  function dayHasData_(d) {
-    return d.blocks.some(function (b) { return b.actual || b.status || b.notes; }) ||
-      REFLECTION_KEYS.some(function (k) { return d.reflection[k]; }) ||
-      d.priorities.some(function (p) { return p.done; });
-  }
-
-  /** Writes day d into History, replacing any rows already saved for that date. */
-  function saveDay_(d) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date || '')) return;
-    const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
-    const has = dayHasData_(d);
-    const hist = histSheet_(has);
-    if (!hist) return;
-    const last = hist.getLastRow();
-    if (last >= 2) {
-      const dates = hist.getRange(2, 1, last - 1, 1).getValues();
-      for (let i = dates.length - 1; i >= 0; i--) {
-        if (histYmd_(dates[i][0], tz) !== d.date) continue;
-        let j = i;
-        while (j - 1 >= 0 && histYmd_(dates[j - 1][0], tz) === d.date) j--;
-        hist.deleteRows(j + 2, i - j + 1);
-        i = j;
-      }
-    }
-    if (!has) return;
-    const rows = d.blocks.map(function (b, i) {
-      const base = [d.date, b.time, b.category, b.planned, b.actual, b.status, b.focus === null ? '' : b.focus, b.alignment, b.notes];
-      if (i === 0) {
-        return base.concat([d.priorities[0].text, d.priorities[0].done, d.priorities[1].text, d.priorities[1].done, d.priorities[2].text, d.priorities[2].done,
-          d.reflection.win, d.reflection.distraction, d.reflection.gap, d.reflection.fix, d.reflection.energy]);
-      }
-      return base.concat(['', '', '', '', '', '', '', '', '', '', '']);
-    });
-    const at = hist.getLastRow() + 1;
-    hist.getRange(at, 1, rows.length, 1).setNumberFormat('@');
-    hist.getRange(at, 1, rows.length, rows[0].length).setValues(rows);
-  }
-
-  /** History rows grouped by date: { 'yyyy-MM-dd': [row, ...] } (rows are 20-column arrays). */
-  function histRows_() {
-    const hist = histSheet_(false);
-    const out = {};
-    if (!hist || hist.getLastRow() < 2) return out;
-    const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
-    hist.getRange(2, 1, hist.getLastRow() - 1, HIST_HEADERS.length).getValues().forEach(function (r) {
-      const k = histYmd_(r[0], tz);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
-      (out[k] = out[k] || []).push(r);
-    });
-    return out;
-  }
-
-  /** Fills the Daily schedule tab with the saved day ymd, or a fresh day (plan kept as a template). */
-  function loadDay_(sh, ymd, keepPlan) {
-    const C = cols_(sh);
-    const rows = (histRows_()[ymd] || []).slice(0, BLOCKS);
-    const col = function (k, vals) { if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).setValues(vals.map(function (v) { return [v]; })); };
-    const pick = function (idx) { const a = []; for (let i = 0; i < BLOCKS; i++) a.push(rows[i] ? rows[i][idx] : ''); return a; };
-    if (rows.length) {
-      col('category', pick(2)); col('planned', pick(3)); col('actual', pick(4)); col('status', pick(5));
-      if (C.focus) col('focus', pick(6));
-      col('notes', pick(8));
-      const r0 = rows[0];
-      sh.getRange('K6:L8').setValues([[r0[10] === true || r0[10] === 'TRUE', r0[9]], [r0[12] === true || r0[12] === 'TRUE', r0[11]], [r0[14] === true || r0[14] === 'TRUE', r0[13]]]);
-      sh.getRange('L11:L15').setValues([[r0[15]], [r0[16]], [r0[17]], [r0[18]], [r0[19]]]);
-    } else {
-      ['actual', 'status', 'focus', 'notes'].concat(keepPlan ? [] : ['planned']).forEach(function (k) {
-        if (C[k]) sh.getRange(FIRST_ROW, C[k], BLOCKS, 1).clearContent();
-      });
-      sh.getRange('K6:K8').setValue(false);
-      sh.getRange('L11:L15').clearContent();
-    }
-    setDate_(sh, ymd);
-  }
-
-  /** Saves the current day to History, then opens ymd (its saved data, or a fresh day). */
-  function switchDay_(ymd, keepPlan) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ''))) throw new Error('Bad date');
-    saveDay_(read_());
-    loadDay_(sheet_(), ymd, keepPlan);
-  }
-
-  /** Every saved day plus the open one: [{ date, b: [[category, status], ...], energy }]. */
+  /* ---------- History for the calendar ---------- */
+  /** Every day in the log: [{ date, b: [[category, status, minutes], ...], energy }]. */
   function history_() {
-    const groups = histRows_();
     const days = {};
-    Object.keys(groups).forEach(function (k) {
-      const rows = groups[k];
-      days[k] = { date: k, b: rows.map(function (r) { return [String(r[2] || ''), String(r[5] || '')]; }), energy: String(rows[0][19] || '') };
+    logRows_().rows.forEach(function (r) {
+      (days[r.date] = days[r.date] || { date: r.date, b: [], energy: '' }).b.push([r.category, r.status, r.minutes]);
     });
-    const cur = read_();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(cur.date)) {
-      days[cur.date] = { date: cur.date, b: cur.blocks.map(function (x) { return [x.category, x.status]; }), energy: cur.reflection.energy || '', active: true };
+    const dsh = ss_().getSheetByName(DAYS);
+    if (dsh && dsh.getLastRow() >= 2) {
+      const rng = dsh.getRange(2, 1, dsh.getLastRow() - 1, DAYS_HEAD.length);
+      const v = rng.getValues(), s = rng.getDisplayValues();
+      v.forEach(function (r, i) { const k = ymdOf_(r[0], s[i][0]); if (days[k] && s[i][11] !== '') days[k].energy = s[i][11] + ' / 5'; });
     }
+    const cur = activeDate_();
+    if (days[cur]) days[cur].active = true;
     return Object.keys(days).sort().map(function (k) { return days[k]; });
+  }
+
+  /* ---------- One-time setup / upgrade ---------- */
+  function setup() {
+    const ss = ss_();
+    ss.setSpreadsheetTimeZone(TZ);
+    const report = [];
+    report.push(migrateLog_());
+    report.push(ensureRoutine_());
+    report.push(ensureDays_());
+    writeHistoryFormulas_();
+    writeViewFormulas_();
+    report.push('History and Daily schedule formulas updated');
+    report.push(installTrigger());
+    const cur = activeDate_();
+    buildDay_(cur);
+    SpreadsheetApp.flush();
+    const msg = report.filter(String).join('\n');
+    Logger.log(msg);
+    return msg;
+  }
+
+  function migrateLog_() {
+    const ss = ss_();
+    let sh = ss.getSheetByName(LOG);
+    let rows = [];
+    let note = '';
+    if (sh && isNewLog_()) {
+      note = 'Schedule Log already uses Start/End';
+    } else {
+      if (sh && sh.getLastRow() >= 2) {
+        const width = sh.getLastColumn();
+        const heads = sh.getRange(1, 1, 1, width).getDisplayValues()[0].map(function (h) { return String(h).trim().toLowerCase(); });
+        const col = function (name) { return heads.findIndex(function (h) { return h.indexOf(name) === 0; }); };
+        const iDate = col('date'), iTime = col('time'), iCat = col('category'), iPlan = col('planned'), iAct = col('actual'),
+          iSt = col('status'), iNote = heads.findIndex(function (h) { return h.indexOf('reflection') === 0 || h.indexOf('notes') >= 0; });
+        const rng = sh.getRange(2, 1, sh.getLastRow() - 1, width);
+        const vals = rng.getValues(), disp = rng.getDisplayValues();
+        vals.forEach(function (r, i) {
+          const s = disp[i];
+          const ymd = ymdOf_(r[iDate], s[iDate]);
+          const t = String(iTime >= 0 ? s[iTime] : '').split(/\s*-\s*/);
+          if (!ymd || t.length < 2) return;
+          const planned = iPlan >= 0 ? String(s[iPlan]).trim() : '';
+          let actual = iAct >= 0 ? String(s[iAct]).trim() : '';
+          if (actual === planned) actual = '';
+          let status = iSt >= 0 ? String(s[iSt]).trim() : '';
+          status = OLD_STATUS[status] || status;
+          let notes = iNote >= 0 ? String(s[iNote]).trim() : '';
+          if (TEMPLATE_NOTES.indexOf(notes) >= 0) notes = '';
+          rows.push([toDate_(ymd), dayFrac_(t[0]), dayFrac_(t[1]), '', iCat >= 0 ? String(s[iCat]).trim() : '', planned, actual, status, '', notes, newId_()]);
+        });
+        const backup = sh.copyTo(ss);
+        const old = ss.getSheetByName('Old Schedule Log (backup)');
+        if (old) ss.deleteSheet(old);
+        backup.setName('Old Schedule Log (backup)');
+        backup.hideSheet();
+        note = 'Schedule Log converted to Start/End (' + rows.length + ' rows); backup kept in hidden tab "Old Schedule Log (backup)"';
+      } else {
+        note = 'Schedule Log created';
+      }
+      if (!sh) sh = ss.insertSheet(LOG);
+      sh.clear();
+      sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();
+      if (sh.getMaxColumns() < LOG_HEAD.length) sh.insertColumnsAfter(sh.getMaxColumns(), LOG_HEAD.length - sh.getMaxColumns());
+      if (sh.getMaxRows() < 500) sh.insertRowsAfter(sh.getMaxRows(), 500 - sh.getMaxRows());
+      sh.getRange(1, 1, 1, LOG_HEAD.length).setValues([LOG_HEAD]).setFontWeight('bold');
+      if (rows.length) {
+        const put = function (c, fn) { sh.getRange(2, c, rows.length, 1).setValues(rows.map(function (r) { return [fn(r)]; })); };
+        put(1, function (r) { return r[0]; }); put(2, function (r) { return r[1]; }); put(3, function (r) { return r[2]; });
+        sh.getRange(2, 5, rows.length, 7).setValues(rows.map(function (r) { return r.slice(4); }));
+      }
+      sh.setFrozenRows(1);
+    }
+    // Formats, minutes formula and dropdowns (re-applied every run).
+    sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
+    sh.getRange('B2:C').setNumberFormat('HH:mm');
+    sh.getRange('D1').setFormula('={"Minutes";ARRAYFORMULA(IF((B2:B="")+(C2:C=""),"",ROUND(MOD(C2:C-B2:B,1)*1440)))}');
+    const C = logCols_(sh), n = sh.getMaxRows() - 1;
+    sh.getRange(2, C.status, n, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).setAllowInvalid(true).build());
+    sh.getRange(2, C.reason, n, 1).setDataValidation(listRule_(REASONS));
+    const cats = CATEGORIES.slice();
+    sh.getRange(2, C.category, n, 1).getDisplayValues().forEach(function (r) { const v = String(r[0]).trim(); if (v && cats.indexOf(v) < 0) cats.push(v); });
+    sh.getRange(2, C.category, n, 1).setDataValidation(listRule_(cats));
+    sh.setColumnWidth(C.planned, 200); sh.setColumnWidth(C.actual, 200); sh.setColumnWidth(C.notes, 200);
+    return note;
+  }
+
+  function ensureRoutine_() {
+    const ss = ss_();
+    let sh = ss.getSheetByName(ROUTINE);
+    let note = 'Routine tab already exists';
+    if (!sh) {
+      sh = ss.insertSheet(ROUTINE);
+      sh.getRange(1, 1, 1, ROUTINE_HEAD.length).setValues([ROUTINE_HEAD]).setFontWeight('bold');
+      sh.getRange(2, 1, DEFAULT_ROUTINE.length, ROUTINE_HEAD.length).setValues(DEFAULT_ROUTINE.map(function (r) {
+        return [r[0], dayFrac_(r[1]), dayFrac_(r[2]), r[3], r[4], r[5]];
+      }));
+      sh.setFrozenRows(1);
+      sh.setColumnWidth(1, 110); sh.setColumnWidth(5, 240);
+      sh.getRange('H1').setValue('How it works').setFontWeight('bold');
+      sh.getRange('H2').setValue('Days: Daily, Weekdays, Weekends, Mon-Sat, or a list like Mon, Wed, Fri');
+      sh.getRange('H3').setValue('Start / End: any length, e.g. 08:30 to 11:00. Overnight is fine (23:30 to 06:00).');
+      sh.getRange('H4').setValue('Counts: No = shown but not counted in adherence (sleep, meals).');
+      sh.getRange('H5').setValue('Each new day is filled from these rows the first time it is opened, and by a nightly job.');
+      sh.getRange('H6').setValue('Changing a row here affects future days only.');
+      note = 'Routine tab created with a starter week (edit it to match your real routine)';
+    }
+    sh.getRange('B2:C').setNumberFormat('HH:mm');
+    const n = sh.getMaxRows() - 1;
+    sh.getRange(2, 6, n, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Yes', 'No'], true).setAllowInvalid(true).build());
+    sh.getRange(2, 1, n, 1).setDataValidation(listRule_(['Daily', 'Weekdays', 'Weekends', 'Mon-Sat', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']));
+    const log = sheet_(LOG), dv = dropdown_(log.getRange(2, logCols_(log).category));
+    if (dv) sh.getRange(2, 4, n, 1).setDataValidation(listRule_(dv));
+    return note;
+  }
+
+  function ensureDays_() {
+    const ss = ss_();
+    let sh = ss.getSheetByName(DAYS);
+    if (sh) return 'Days tab already exists';
+    sh = ss.insertSheet(DAYS);
+    sh.getRange(1, 1, 1, DAYS_HEAD.length).setValues([DAYS_HEAD]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
+    // Checkbox rule only (no FALSE values), so the tab's last row stays the last real day.
+    const box = SpreadsheetApp.newDataValidation().requireCheckbox().build();
+    ['C2:C', 'E2:E', 'G2:G'].forEach(function (a) { sh.getRange(a).setDataValidation(box); });
+    // Carry over what the Daily schedule tab holds for its Active Date.
+    const view = ss.getSheetByName(VIEW);
+    if (view) {
+      const ymd = activeDate_();
+      const pr = view.getRange('K6:L8').getValues();
+      const ref = view.getRange('L11:L15').getDisplayValues().map(function (r) { return r[0]; });
+      const energy = parseInt(ref[4], 10);
+      const isTemplate = /^Protected 8-10 AM/.test(ref[0]);
+      sh.getRange(2, 1, 1, DAYS_HEAD.length).setValues([[toDate_(ymd), String(pr[0][1] || ''), pr[0][0] === true, String(pr[1][1] || ''), pr[1][0] === true, String(pr[2][1] || ''), pr[2][0] === true,
+        isTemplate ? '' : ref[0], isTemplate ? '' : ref[1], isTemplate ? '' : ref[2], isTemplate ? '' : ref[3], isNaN(energy) ? '' : energy]]);
+    }
+    return 'Days tab created';
+  }
+
+  function writeHistoryFormulas_() {
+    const ss = ss_();
+    let sh = ss.getSheetByName(HIST);
+    if (!sh) sh = ss.insertSheet(HIST);
+    const head = ['Date', 'Plan Adherence %', 'Deep Work Hours (done)', 'Counted Blocks', 'Done', 'Partly', 'Missed', 'Planned Hours', 'Top 3 Done', 'Energy'];
+    if (sh.getMaxColumns() < head.length) sh.insertColumnsAfter(sh.getMaxColumns(), head.length - sh.getMaxColumns());
+    sh.getRange(2, 1, Math.max(sh.getMaxRows() - 1, 1), sh.getMaxColumns()).clearContent();
+    sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    const lg = "'" + LOG + "'!";
+    const lets = 'LET(dates,' + lg + '$A$2:$A,sts,' + lg + '$H$2:$H,mins,' + lg + '$D$2:$D,cats,' + lg + '$E$2:$E,';
+    const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + lets + body + '))))'; };
+    sh.getRange('A2').setFormula('=IFERROR(SORT(UNIQUE(FILTER(' + lg + 'A2:A,' + lg + 'A2:A<>""))),"")');
+    sh.getRange('B2').setFormula(map('cnt,SUMIFS(mins,dates,day,sts,"<>Not Counted",sts,"<>"),IF(cnt=0,"",(SUMIFS(mins,dates,day,sts,"Done")+0.5*SUMIFS(mins,dates,day,sts,"Partly"))/cnt))'));
+    sh.getRange('C2').setFormula(map('ROUND((SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Done")+0.5*SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Partly"))/60,2))'));
+    sh.getRange('D2').setFormula(map('COUNTIFS(dates,day,sts,"<>Not Counted",sts,"<>"))'));
+    sh.getRange('E2').setFormula(map('COUNTIFS(dates,day,sts,"Done"))'));
+    sh.getRange('F2').setFormula(map('COUNTIFS(dates,day,sts,"Partly"))'));
+    sh.getRange('G2').setFormula(map('COUNTIFS(dates,day,sts,"Missed"))'));
+    sh.getRange('H2').setFormula(map('ROUND(SUMIFS(mins,dates,day,sts,"<>Not Counted")/60,2))'));
+    sh.getRange('I2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(LET(rowNum,MATCH(day,Days!$A$2:$A,0),(INDEX(Days!$C$2:$C,rowNum)=TRUE)+(INDEX(Days!$E$2:$E,rowNum)=TRUE)+(INDEX(Days!$G$2:$G,rowNum)=TRUE)),""))))');
+    sh.getRange('J2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(INDEX(Days!$L$2:$L,MATCH(day,Days!$A$2:$A,0)),""))))');
+    sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
+    sh.getRange('B2:B').setNumberFormat('0.0%');
+  }
+
+  function writeViewFormulas_() {
+    const sh = ss_().getSheetByName(VIEW);
+    if (!sh) return;
+    const lg = "'" + LOG + "'!";
+    const day = 'INT($C$3)';
+    const c3 = sh.getRange('C3'), v = c3.getValue();
+    if (v instanceof Date) { c3.setValue(toDate_(Utilities.formatDate(v, tz_(), 'yyyy-MM-dd'))); c3.setNumberFormat('yyyy-mm-dd'); }
+    sh.getRange('B10:H40').clearContent();
+    sh.getRange('B10:F40').clearDataValidations();
+    sh.getRange('B10').setFormula('=ARRAYFORMULA(IFERROR(LET(f,FILTER({' + lg + 'B2:B,' + lg + 'C2:C,' + lg + 'E2:H},' + lg + 'A2:A=' + day + '),s,SORT(f,1,TRUE),' +
+      '{TEXT(INDEX(s,0,1),"HH:mm")&" - "&TEXT(INDEX(s,0,2),"HH:mm"),INDEX(s,0,3),INDEX(s,0,4),IF(INDEX(s,0,5)="",IF(INDEX(s,0,6)="Done",INDEX(s,0,4),""),INDEX(s,0,5)),INDEX(s,0,6)}),""))');
+    const align = [];
+    for (let r = 10; r <= 33; r++) align.push(['=IF(F' + r + '="","",IF(F' + r + '="Not Counted","Not Counted",IF(F' + r + '="Done","On Track",IF(OR(F' + r + '="Partly",F' + r + '="Moved"),"Needs Focus","Off Track"))))']);
+    sh.getRange('G10:G33').setFormulas(align);
+    sh.getRange('H10').setFormula('=IFERROR(LET(f,FILTER({' + lg + 'B2:B,' + lg + 'J2:J},' + lg + 'A2:A=' + day + '),INDEX(SORT(f,1,TRUE),0,2)),"")');
+    const H = function (col) { return 'INDEX(History!$' + col + '$2:$' + col + ',MATCH(' + day + ',History!$A$2:$A,0))'; };
+    sh.getRange('B6').setFormula('=LET(v,IFERROR(' + H('B') + ',""),IF(v="",0,v))');
+    sh.getRange('E6').setFormula('=IFERROR(' + H('C') + ',0)&" hrs"');
+    sh.getRange('G6').setFormula('=IFERROR(' + H('E') + '&" / "&' + H('D') + ',"0 / 0")');
+    sh.getRange('B7').setValue('Minutes-weighted, counted blocks');
+    sh.getRange('E7').setValue('Hours of Deep Work done');
+    sh.getRange('G7').setValue('Done vs. counted blocks');
+    const D = function (col) { return 'INDEX(Days!$' + col + '$2:$' + col + ',MATCH(' + day + ',Days!$A$2:$A,0))'; };
+    sh.getRange('K6:K8').setFormulas([['=IFERROR(' + D('C') + '=TRUE,FALSE)'], ['=IFERROR(' + D('E') + '=TRUE,FALSE)'], ['=IFERROR(' + D('G') + '=TRUE,FALSE)']]);
+    sh.getRange('L6:L8').setFormulas([['=IFERROR(' + D('B') + '&"","")'], ['=IFERROR(' + D('D') + '&"","")'], ['=IFERROR(' + D('F') + '&"","")']]);
+    sh.getRange('L11:L15').setFormulas([['=IFERROR(' + D('H') + '&"","")'], ['=IFERROR(' + D('I') + '&"","")'], ['=IFERROR(' + D('J') + '&"","")'], ['=IFERROR(' + D('K') + '&"","")'],
+      ['=IFERROR(IF(' + D('L') + '="","",' + D('L') + '&" / 5"),"")']]);
+    sh.getRange('K18').setFormula('=IFERROR(SORT(UNIQUE(FILTER(C10:C33,C10:C33<>""))),"")');
+    const cat = [];
+    for (let r = 18; r <= 29; r++) {
+      cat.push(['=IF(K' + r + '="","",ROUND(SUMIFS(' + lg + '$D$2:$D,' + lg + '$A$2:$A,' + day + ',' + lg + '$E$2:$E,K' + r + ')/60,2))',
+        '=IF(K' + r + '="","",ROUND(SUMIFS(' + lg + '$D$2:$D,' + lg + '$A$2:$A,' + day + ',' + lg + '$E$2:$E,K' + r + ',' + lg + '$H$2:$H,"Done")/60,2))']);
+    }
+    sh.getRange('L18:M29').setFormulas(cat);
+    sh.getRange('L18:M30').setNumberFormat('0.##" hrs"');
+    const st = [];
+    for (let r = 33; r <= 37; r++) st.push(['=ROUND(SUMIFS(' + lg + '$D$2:$D,' + lg + '$A$2:$A,' + day + ',' + lg + '$H$2:$H,K' + r + ')/60,2)']);
+    sh.getRange('K33:K37').setValues([['Done'], ['Partly'], ['Missed'], ['Moved'], ['Not Counted']]);
+    sh.getRange('L33:L37').setFormulas(st).setNumberFormat('0.##" hrs"');
+    sh.getRange('B9:H9').setValues([['Time Block', 'Category', 'Planned Task', 'Actual Task Done', 'Status', 'Alignment', 'Notes']]);
+    sh.getRange('B2').setValue('PLAN VS. ACTUAL (view of Schedule Log, edit in the app or the Schedule Log tab)');
+  }
+
+  /* ---------- Nightly job ---------- */
+  function installTrigger() {
+    const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'planTrackerNightly'; });
+    if (has) return 'Nightly job already installed';
+    ScriptApp.newTrigger('planTrackerNightly').timeBased().everyDays(1).atHour(0).nearMinute(15).inTimezone(TZ).create();
+    return 'Nightly job installed (fills each new day from Routine just after midnight)';
+  }
+  function nightly() {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try {
+      const today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+      buildDay_(today);
+      setDate_(today);
+    } finally { lock.releaseLock(); }
   }
 
   function json_(obj) {
     return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
   }
-
   function isApiRequest(e) {
     try { return JSON.parse(e.postData.contents).app === 'plan-tracker'; } catch (err) { return false; }
   }
 
-  return { handlePost: handlePost, isApiRequest: isApiRequest };
+  return { handlePost: handlePost, isApiRequest: isApiRequest, setup: setup, nightly: nightly, installTrigger: installTrigger,
+    _test: { handle: handle_, dayMatches: dayMatches_, hhmm: hhmm_, minutesBetween: minutesBetween_, buildDay: buildDay_, read: read_ } };
 })();
+
+/** Run once from the Apps Script editor after pasting this file (safe to run again). */
+function setupPlanTracker() { return PlanTracker.setup(); }
+/** Called by the nightly trigger that setupPlanTracker installs. */
+function planTrackerNightly() { PlanTracker.nightly(); }
 
 function doPost(e) {
   return PlanTracker.handlePost(e);
