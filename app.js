@@ -140,12 +140,13 @@
     if (!b.status) return '';
     if (b.status === NOT_COUNTED) return 'Not Counted';
     if (b.status === 'Done' || b.status === 'Completed') return 'On Track';
-    if (b.status === 'Partly' || b.status === 'Partially' || b.status === 'Moved') return 'Needs Focus';
+    if (b.status === 'Moved') return 'Moved';
+    if (b.status === 'Partly' || b.status === 'Partially') return 'Needs Focus';
     return 'Off Track';
   }
   // Minutes-weighted, like the sheet: (done + ½ partly) / minutes of logged, counted blocks.
   function metrics(d) {
-    const logged = d.blocks.filter((b) => b.status && b.status !== NOT_COUNTED);
+    const logged = d.blocks.filter((b) => b.status && b.status !== NOT_COUNTED && b.status !== 'Moved');
     const w = (b) => STATUS_WEIGHT[b.status] || 0;
     const tot = logged.reduce((a, b) => a + blockMin(b), 0);
     const score = logged.reduce((a, b) => a + w(b) * blockMin(b), 0);
@@ -211,7 +212,9 @@
        (c.type === 'priority' && c.index === change.index && c.date === change.date) ||
        (c.type === 'reflection' && c.key === change.key && c.date === change.date) ||
        c.type === 'date'));
-    if (same && change.type === 'block') Object.assign(same.fields, change.fields);
+    const moveAfter = same && change.type === 'block' && p.some((c, i) => c.type === 'move' && c.id === change.id && i > p.indexOf(same));
+    if (moveAfter) p.push(JSON.parse(JSON.stringify(change))); // keep order: an edit after a move must come after it
+    else if (same && change.type === 'block') Object.assign(same.fields, change.fields);
     else if (same) Object.assign(same, change);
     else p.push(JSON.parse(JSON.stringify(change)));
     applyLocal(change);
@@ -236,6 +239,9 @@
       d.blocks.push(b); sortBlocks(d.blocks);
     } else if (c.type === 'blockDel') {
       d.blocks = d.blocks.filter((x) => x.id !== c.id);
+    } else if (c.type === 'move') {
+      const b = d.blocks.find((x) => x.id === c.id);
+      if (b) { b.status = 'Moved'; b.notes = ((b.notes || '').replace(/(?: · )?Moved to [^·]*/g, '').trim() + (b.notes ? ' · ' : '') + 'Moved to ' + fmtDate(c.toDate) + ', ' + c.toStart).replace(/^ · /, ''); b.alignment = alignment(b); }
     } else if (c.type === 'priority') {
       if (c.date && c.date !== d.date) return;
       const p = d.priorities && d.priorities[c.index];
@@ -287,6 +293,7 @@
         state.data = data; save(LS.data, data); render();
       }
       save(LS.pending, state.pending);
+      if (sending.some((c) => c.type === 'move')) preloadDays(true); // the target day changed too
     } catch (e) {
       state.pending = sending.concat(state.pending); // retry later, in original order
       save(LS.pending, state.pending);
@@ -658,7 +665,6 @@
     state.editing = id || 'new';
     const f = $('#blockForm');
     $('#blockCatBox').innerHTML = catBoxHTML('block', b.category || '');
-    $('#reasonSeg').innerHTML = reasons().map((r) => '<button type="button" data-v="' + esc(r) + '">' + esc(r) + '</button>').join('');
     f.elements.start.value = b.start || '';
     f.elements.end.value = b.end || '';
     f.elements.actualStart.value = b.actualStart || '';
@@ -667,7 +673,11 @@
     f.elements.actual.value = b.actual || '';
     f.elements.notes.value = b.notes || '';
     setStatusUI(b.status || '');
-    setSeg('#reasonSeg', b.reason || '');
+    const mv = /Moved to \w{3} (\d{1,2}) (\w{3}), (\d{2}:\d{2})/.exec(b.notes || '');
+    f.elements.moveDate.value = '';
+    f.elements.moveTime.value = mv ? mv[3] : (b.start || '');
+    moveDirty = false;
+    editorOrig = { status: b.status || '' };
     $('#blockDelete').hidden = !id;
     updateEditorTime();
     updateReasonVisibility();
@@ -683,21 +693,26 @@
   }
   function updateReasonVisibility() {
     const st = editorStatus;
-    $('#reasonField').hidden = !NEEDS_REASON.includes(st);
     $('#actualLabel').firstChild.textContent = NEEDS_REASON.includes(st) ? 'What did you actually do?' : 'Actual (only if different from plan)';
   }
   // Status: a line from Missed (0%) to Done (100%), plus a "Not counted" switch that hides the line.
-  let editorStatus = '';
+  let editorStatus = '', moveDirty = false, editorOrig = {};
   function setStatusUI(st) {
     editorStatus = st || '';
-    const nc = editorStatus === NOT_COUNTED;
+    const nc = editorStatus === NOT_COUNTED, moved = editorStatus === 'Moved';
     $('#ncToggle').checked = nc;
-    $('#statusLine').hidden = nc;
+    $('#movedBtn').classList.toggle('on', moved); $('#movedBtn').setAttribute('aria-pressed', moved);
+    $('#statusLine').hidden = nc || moved;
+    $('#moveBox').hidden = !moved;
+    if (moved && !$('#blockForm').elements.moveDate.value) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(state.data.date);
+      $('#blockForm').elements.moveDate.value = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + 1)).toISOString().slice(0, 10);
+    }
     $$('#statusLine button').forEach((x) => x.classList.toggle('on', x.dataset.v === editorStatus));
     const pos = LINE_POS[editorStatus];
     $('#slFill').style.width = (pos == null ? 0 : pos) + '%';
     $('#statusLine').classList.toggle('empty', pos == null);
-    $('#statusLabel').textContent = nc ? '' : pos != null ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) + ' (' + Math.round((STATUS_WEIGHT[editorStatus] || 0) * 100) + '%)' : editorStatus ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) : '· not logged yet';
+    $('#statusLabel').textContent = nc || moved ? '' : pos != null ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) + ' (' + Math.round((STATUS_WEIGHT[editorStatus] || 0) * 100) + '%)' : editorStatus ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) : '· not logged yet';
     $('#statusLine').setAttribute('aria-valuetext', editorStatus || 'not logged');
     updateReasonVisibility();
   }
@@ -801,7 +816,8 @@
     });
 
     // Editor
-    $('#reasonSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSeg('#reasonSeg', b.classList.contains('on') ? '' : b.dataset.v); });
+    $('#movedBtn').addEventListener('click', () => { setStatusUI(editorStatus === 'Moved' ? '' : 'Moved'); if (editorStatus === 'Moved') moveDirty = true; });
+    ['moveDate', 'moveTime'].forEach((k) => $('#blockForm').elements[k].addEventListener('input', () => { moveDirty = true; }));
     // Status line: tap a point or slide along it
     const line = $('#statusLine');
     let dragging = false;
@@ -822,7 +838,7 @@
     });
     $('#ncToggle').addEventListener('change', (e) => setStatusUI(e.target.checked ? NOT_COUNTED : ''));
     // Times: type digits, the colon is added for you ("0930" -> "09:30")
-    ['start', 'end', 'actualStart', 'actualEnd'].forEach((k) => {
+    ['start', 'end', 'actualStart', 'actualEnd', 'moveTime'].forEach((k) => {
       const el = $('#blockForm').elements[k];
       el.addEventListener('input', () => {
         if (/^[\d:]*$/.test(el.value)) {
@@ -838,7 +854,7 @@
       const f = $('#blockForm'); f.elements.actualStart.value = f.elements.start.value; f.elements.actualEnd.value = f.elements.end.value;
     });
     $('#copyPlanBtn').addEventListener('click', () => {
-      const f = $('#blockForm'); f.elements.actual.value = ''; setSeg('#reasonSeg', ''); setStatusUI('Done');
+      const f = $('#blockForm'); f.elements.actual.value = ''; setStatusUI('Done');
     });
     $('#blockDelete').addEventListener('click', () => {
       const id = state.editing; if (!id || id === 'new') return;
@@ -859,15 +875,30 @@
       const status = editorStatus;
       const next = {
         start, end, actualStart: aS, actualEnd: aE, category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
-        status, reason: NEEDS_REASON.includes(status) ? segValue('#reasonSeg') : '', notes: f.elements.notes.value.trim(),
+        status, notes: f.elements.notes.value.trim(),
       };
       if (!next.planned) { toast('Give the block a planned task'); return; }
+      let move = null;
+      if (status === 'Moved' && (moveDirty || editorOrig.status !== 'Moved')) {
+        const toDate = f.elements.moveDate.value, toStart = normTime(f.elements.moveTime.value);
+        if (!toDate || !toStart) { toast('Moved: pick the new date and time'); return; }
+        if (toDate === state.data.date && toStart === start) { toast('Pick a different date or time'); return; }
+        move = { toDate, toStart };
+        delete next.status; // the move sets it
+      }
       closeEditor();
-      if (id === 'new') { queue({ type: 'blockAdd', id: newId(), date: state.data.date, fields: next }); toast('Block added'); return; }
+      if (id === 'new') {
+        const nid = newId();
+        queue({ type: 'blockAdd', id: nid, date: state.data.date, fields: next });
+        if (move) queue(Object.assign({ type: 'move', id: nid }, move));
+        toast(move ? 'Added and moved' : 'Block added'); return;
+      }
       const b = state.data.blocks.find((x) => x.id === id); if (!b) return;
       const fields = {};
       Object.keys(next).forEach((k) => { if ((b[k] ?? '') !== (next[k] ?? '')) fields[k] = next[k]; });
-      if (Object.keys(fields).length) { queue({ type: 'block', id, fields }); toast('Saved'); }
+      if (Object.keys(fields).length) queue({ type: 'block', id, fields });
+      if (move) queue(Object.assign({ type: 'move', id }, move));
+      if (Object.keys(fields).length || move) toast(move ? 'Moved to ' + fmtDate(move.toDate) + ', ' + move.toStart : 'Saved');
     });
     $('#sheetClose').addEventListener('click', closeEditor);
     $('#sheetBackdrop').addEventListener('click', closeEditor);

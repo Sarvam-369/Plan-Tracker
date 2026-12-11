@@ -258,7 +258,10 @@
       <div class="field">
         <div class="status-head">
           <span class="field-label">Status <b id="statusLabel"></b></span>
-          <label class="switch"><input type="checkbox" id="ncToggle"><span class="track"></span><span class="sw-text">Not counted</span></label>
+          <div class="status-opts">
+            <button type="button" class="mini-chip" id="movedBtn" aria-pressed="false">Moved</button>
+            <label class="switch"><input type="checkbox" id="ncToggle"><span class="track"></span><span class="sw-text">Not counted</span></label>
+          </div>
         </div>
         <div class="status-line" id="statusLine" role="slider" aria-label="How much was done" tabindex="0">
           <div class="sl-track"><div class="sl-fill" id="slFill"></div></div>
@@ -267,12 +270,16 @@
           <button type="button" data-v="Partly" style="left:50%"><i></i><span>Partly</span></button>
           <button type="button" data-v="Done" style="left:100%"><i></i><span>Done</span></button>
         </div>
+        <div class="move-box" id="moveBox" hidden>
+          <span class="field-label">When will this be done?</span>
+          <div class="move-row">
+            <input name="moveDate" type="date" aria-label="New date">
+            <input name="moveTime" class="tm" type="text" inputmode="numeric" placeholder="09:00" maxlength="5" aria-label="New start time">
+          </div>
+          <span class="hint">Saved in Notes, and the block at that time on that day is updated (or the task is added there).</span>
+        </div>
       </div>
       <label id="actualLabel">Actual (only if different from plan)<input name="actual" type="text" placeholder="Leave empty if you did what was planned"></label>
-      <div class="field" id="reasonField" hidden>
-        <span class="field-label">Why?</span>
-        <div class="len-chips" id="reasonSeg" role="radiogroup" aria-label="Reason"></div>
-      </div>
       <label>Notes<textarea name="notes" rows="2"></textarea></label>
       <div class="row-btns">
         <button class="btn ghost" type="button" id="copyPlanBtn">Done as planned</button>

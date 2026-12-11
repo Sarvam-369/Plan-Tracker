@@ -38,10 +38,12 @@ const PlanTracker = (() => {
   const REFLECTION_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
   const CATEGORIES = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
   // Weights in adherence: Done 1, Partly 0.5, Partially 0.25, Missed 0. Not Counted is left out.
-  // "Moved" was dropped in 2.5: a moved block is Missed with the reason "Moved to later" (setup converts old rows).
-  const STATUSES = ['Done', 'Partly', 'Partially', 'Missed', 'Not Counted'];
-  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Moved to later', 'Other'];
-  const OLD_STATUS = { Completed: 'Done', Halfway: 'Partly', 'Half Done': 'Partly', Partial: 'Partly', Skipped: 'Missed', Rescheduled: 'Missed' };
+  // Moved: the block was rescheduled. "Moved to <date> <time>" goes in its Notes, and the block at that time on the
+  // new date gets a note (or a copy of the task is added there if nothing is planned then).
+  // Moved blocks are left out of adherence, like Not Counted (the new copy is what counts).
+  const STATUSES = ['Done', 'Partly', 'Partially', 'Missed', 'Moved', 'Not Counted'];
+  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Other'];
+  const OLD_STATUS = { Completed: 'Done', Halfway: 'Partly', 'Half Done': 'Partly', Partial: 'Partly', Skipped: 'Missed', Rescheduled: 'Moved' };
   // Template sample notes that came with the original sheet; cleared during setup.
   const TEMPLATE_NOTES = ['Energized start', 'Zero notifications helped', 'Need tighter agenda', 'Take real break tomorrow',
     'Interrupted by ad-hoc call', 'Move urgent emails earli', 'Move urgent emails earlier'];
@@ -290,16 +292,35 @@ const PlanTracker = (() => {
     if (activeDate_() > today && days[activeDate_()]) setDate_(today);
     return drop.length ? 'Removed unused future days: ' + Object.keys(days).sort().join(', ') : '';
   }
-  /** Old "Moved" rows become Missed with the reason "Moved to later". */
-  function convertMoved_() {
+  function prettyDay_(ymd) { // "2026-12-16" -> "Wed 16 Dec"
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dowOf_(ymd)] + ' ' + Number(m[3]) + ' ' +
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1];
+  }
+  function addNote_(old, line) { return old ? old + ' · ' + line : line; }
+  /** Marks a block Moved and puts the task at the new date and time. */
+  function moveBlock_(id, toDate, toStart) {
+    if (!isYmd(toDate) || !hhmm_(toStart)) throw new Error('Moved: pick a date and time');
+    toStart = hhmm_(toStart);
     const L = logRows_();
-    let n = 0;
-    L.rows.forEach(function (r) {
-      if (r.status !== 'Moved') return;
-      writeLogRow_(L.sh, L.C, r.row, { status: 'Missed', reason: r.reason || 'Moved to later' });
-      n++;
-    });
-    return n ? n + ' "Moved" block(s) changed to Missed (reason: Moved to later)' : '';
+    const src = L.rows.filter(function (r) { return r.id === String(id); })[0];
+    if (!src) return;
+    writeLogRow_(L.sh, L.C, src.row, { status: 'Moved', notes: addNote_(src.notes.replace(/(?: · )?Moved to [^·]*/g, '').trim(), 'Moved to ' + prettyDay_(toDate) + ', ' + toStart) });
+    const t = minutesBetween_('00:00', toStart);
+    const hit = L.rows.filter(function (r) {
+      if (r.date !== toDate || r.id === src.id || !r.start || !r.end) return false;
+      const a = minutesBetween_('00:00', r.start), len = minutesBetween_(r.start, r.end);
+      return len > 0 && ((t - a + 1440) % 1440) < len;
+    })[0];
+    const from = 'from ' + prettyDay_(src.date) + ', ' + src.start;
+    if (hit) {
+      writeLogRow_(L.sh, L.C, hit.row, { notes: addNote_(hit.notes, 'Moved here: ' + src.planned + ' (' + from + ')') });
+    } else {
+      const len = minutesBetween_(src.start, src.end) || 60;
+      const end = minutesBetween_('00:00', toStart) + len;
+      const endS = ('0' + (Math.floor(end / 60) % 24)).slice(-2) + ':' + ('0' + (end % 60)).slice(-2);
+      addBlock_(toDate, { start: toStart, end: endS, category: src.category, planned: src.planned, notes: 'Moved ' + from });
+    }
   }
   function addBlock_(ymd, fields) {
     const sh = sheet_(LOG), C = logCols_(sh);
@@ -520,6 +541,8 @@ const PlanTracker = (() => {
       updateBlock_(c.id, c.fields || {});
     } else if (c.type === 'blockDel') {
       deleteBlock_(c.id);
+    } else if (c.type === 'move') {
+      moveBlock_(c.id, c.toDate, c.toStart);
     } else if (c.type === 'priority') {
       const i = Number(c.index);
       if (!(i >= 0 && i < 3)) throw new Error('Bad priority index');
@@ -659,7 +682,6 @@ const PlanTracker = (() => {
     report.push(ensureRoutine_());
     report.push(ensureDays_());
     report.push(compactLog_());
-    report.push(convertMoved_());
     writeHistoryFormulas_();
     writeViewFormulas_();
     report.push('History and Daily schedule formulas updated');
@@ -816,15 +838,15 @@ const PlanTracker = (() => {
     const D = lg + '$A$2:$A', S = lg + '$H$2:$H', M = lg + '$D$2:$D', C = lg + '$E$2:$E';
     const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + body + ')))'; };
     const sum = function (crit) { return 'SUMIFS(' + M + ',' + D + ',day' + crit + ')'; };
-    const counted = sum(',' + S + ',"<>Not Counted",' + S + ',"<>"');
+    const counted = sum(',' + S + ',"<>Not Counted",' + S + ',"<>Moved",' + S + ',"<>"');
     sh.getRange('A2').setFormula('=IFERROR(SORT(UNIQUE(FILTER(' + lg + 'A2:A,' + lg + 'A2:A<>""))),"")');
     sh.getRange('B2').setFormula(map('IF(' + counted + '=0,"",(' + sum(',' + S + ',"Done"') + '+0.5*' + sum(',' + S + ',"Partly"') + '+0.25*' + sum(',' + S + ',"Partially"') + ')/' + counted + ')'));
     sh.getRange('C2').setFormula(map('ROUND((' + sum(',' + C + ',"Deep Work",' + S + ',"Done"') + '+0.5*' + sum(',' + C + ',"Deep Work",' + S + ',"Partly"') + '+0.25*' + sum(',' + C + ',"Deep Work",' + S + ',"Partially"') + ')/60,2)'));
-    sh.getRange('D2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"<>Not Counted",' + S + ',"<>")'));
+    sh.getRange('D2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"<>Not Counted",' + S + ',"<>Moved",' + S + ',"<>")'));
     sh.getRange('E2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Done")'));
     sh.getRange('F2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Partly")'));
     sh.getRange('G2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Missed")'));
-    sh.getRange('H2').setFormula(map('ROUND(' + sum(',' + S + ',"<>Not Counted"') + '/60,2)'));
+    sh.getRange('H2').setFormula(map('ROUND(' + sum(',' + S + ',"<>Not Counted",' + S + ',"<>Moved"') + '/60,2)'));
     sh.getRange('I2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(LET(rowNum,MATCH(day,Days!$A$2:$A,0),(INDEX(Days!$C$2:$C,rowNum)=TRUE)+(INDEX(Days!$E$2:$E,rowNum)=TRUE)+(INDEX(Days!$G$2:$G,rowNum)=TRUE)),""))))');
     sh.getRange('J2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(INDEX(Days!$L$2:$L,MATCH(day,Days!$A$2:$A,0)),""))))');
     sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
@@ -843,7 +865,7 @@ const PlanTracker = (() => {
     sh.getRange('B10').setFormula('=ARRAYFORMULA(IFERROR(LET(f,FILTER({' + lg + 'B2:B,' + lg + 'C2:C,' + lg + 'E2:H},' + lg + 'A2:A=' + day + '),s,SORT(f,1,TRUE),' +
       '{TEXT(INDEX(s,0,1),"HH:mm")&" - "&TEXT(INDEX(s,0,2),"HH:mm"),INDEX(s,0,3),INDEX(s,0,4),IF(INDEX(s,0,5)="",IF(INDEX(s,0,6)="Done",INDEX(s,0,4),""),INDEX(s,0,5)),INDEX(s,0,6)}),""))');
     const align = [];
-    for (let r = 10; r <= 33; r++) align.push(['=IF(F' + r + '="","",IF(F' + r + '="Not Counted","Not Counted",IF(F' + r + '="Done","On Track",IF(OR(F' + r + '="Partly",F' + r + '="Partially",F' + r + '="Moved"),"Needs Focus","Off Track"))))']);
+    for (let r = 10; r <= 33; r++) align.push(['=IF(F' + r + '="","",IF(F' + r + '="Not Counted","Not Counted",IF(F' + r + '="Done","On Track",IF(F' + r + '="Moved","Moved",IF(OR(F' + r + '="Partly",F' + r + '="Partially"),"Needs Focus","Off Track")))))']);
     sh.getRange('G10:G33').setFormulas(align);
     sh.getRange('H10').setFormula('=IFERROR(LET(f,FILTER({' + lg + 'B2:B,' + lg + 'J2:J},' + lg + 'A2:A=' + day + '),INDEX(SORT(f,1,TRUE),0,2)),"")');
     const H = function (col) { return 'INDEX(History!$' + col + '$2:$' + col + ',MATCH(' + day + ',History!$A$2:$A,0))'; };

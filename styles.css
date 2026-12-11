@@ -432,3 +432,14 @@ body.selecting .item.selected::after { content: "✓"; position: absolute; top: 
 .status-line button[data-v=Done].on i { border-color: var(--ok); background: var(--ok); }
 .status-line:focus-visible .sl-track { outline: 2px solid var(--brand); outline-offset: 6px; }
 .form .switch { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; }
+/* v2.5: Moved */
+.status-opts { display: flex; align-items: center; gap: 10px; }
+.mini-chip { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 99px; padding: 5px 12px; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.mini-chip.on { background: var(--move); border-color: var(--move); color: #fff; }
+.move-box { display: grid; gap: 8px; margin-top: 4px; padding: 12px; border-radius: 14px; background: var(--move-soft); }
+.move-box[hidden] { display: none; }
+.move-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 8px; }
+.move-row .tm { text-align: center; }
+.move-box .hint { font-size: 12px; font-weight: 500; color: var(--muted); }
+.pill.st-Moved { background: var(--move-soft); color: var(--move); }
+@media (prefers-color-scheme: dark) { :root:not([data-mode=light]):not([data-mode=dark]) { --quarter: #e8c35a; --quarter-soft: #3a3012; } }
