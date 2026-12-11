@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -106,6 +106,7 @@ const PlanTracker = (() => {
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
+      if (action === 'refresh') { cacheDrop_(); return json_({ ok: true, data: read_() }); }
       if (action === 'history') return json_({ ok: true, history: history_() });
       return json_({ ok: false, error: 'Unknown action' });
     } catch (err) {
@@ -200,18 +201,33 @@ const PlanTracker = (() => {
     return { id: o.id, start: o.start, end: o.end, minutes: o.minutes, category: o.category, planned: o.planned,
       actual: o.actual, status: o.status, reason: o.reason, notes: o.notes };
   }
-  /** Writes one log row. Never touches the Minutes column (it is an array formula). */
+  /** Writes one log row in two calls (columns before and after Minutes). Never touches Minutes (array formula). */
   function writeLogRow_(sh, C, row, fields) {
-    Object.keys(fields).forEach(function (k) {
-      if (!C[k] || k === 'minutes' || k === 'row') return;
+    const keys = Object.keys(fields).filter(function (k) { return C[k] && k !== 'minutes' && k !== 'row'; });
+    if (!keys.length) return;
+    const cols = keys.map(function (k) { return C[k]; });
+    const lo = Math.min.apply(null, cols), hi = Math.max.apply(null, cols);
+    const rng = sh.getRange(row, lo, 1, hi - lo + 1);
+    const cur = rng.getValues()[0];
+    const fmts = rng.getNumberFormats()[0];
+    let fmtChanged = false;
+    keys.forEach(function (k) {
       let v = fields[k];
-      if (k === 'date') v = toDate_(v);
-      else if (k === 'start' || k === 'end') v = dayFrac_(v);
+      if (k === 'date') { v = toDate_(v); fmts[C[k] - lo] = 'yyyy-mm-dd'; fmtChanged = true; }
+      else if (k === 'start' || k === 'end') { v = dayFrac_(v); fmts[C[k] - lo] = 'HH:mm'; fmtChanged = true; }
       else v = String(v == null ? '' : v);
-      const cell = sh.getRange(row, C[k]);
-      cell.setValue(v);
-      if (k === 'start' || k === 'end') cell.setNumberFormat('HH:mm');
-      if (k === 'date') cell.setNumberFormat('yyyy-mm-dd');
+      cur[C[k] - lo] = v;
+    });
+    // Split around the Minutes column so its array formula is never overwritten.
+    const parts = [];
+    let a = lo;
+    for (let c = lo; c <= hi + 1; c++) {
+      if (c === C.minutes || c === hi + 1) { if (c > a) parts.push([a, c - 1]); a = c + 1; }
+    }
+    parts.forEach(function (p) {
+      const r = sh.getRange(row, p[0], 1, p[1] - p[0] + 1);
+      r.setValues([cur.slice(p[0] - lo, p[1] - lo + 1)]);
+      if (fmtChanged) r.setNumberFormats([fmts.slice(p[0] - lo, p[1] - lo + 1)]);
     });
   }
   function findRowById_(sh, C, id) {
@@ -387,6 +403,17 @@ const PlanTracker = (() => {
     const v = sh.getRange('C3').getValue();
     return ymdOf_(v, sh.getRange('C3').getDisplayValue()) || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
   }
+  /* Short-lived cache for the parts that rarely change (dropdowns, routine size, To-Do/Dates/Notes). */
+  const CACHE_KEYS = { meta: 'pt.meta.v1', lists: 'pt.lists.v1' };
+  function cacheGet_(key) {
+    try { const v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  }
+  function cachePut_(key, val, secs) {
+    try { CacheService.getScriptCache().put(key, JSON.stringify(val), secs); } catch (e) { /* too big or no cache: skip */ }
+  }
+  function cacheDrop_(key) {
+    try { CacheService.getScriptCache().removeAll(key ? [key] : [CACHE_KEYS.meta, CACHE_KEYS.lists]); } catch (e) { /* ignore */ }
+  }
   function read_() {
     const date = activeDate_();
     const L = logRows_();
@@ -394,10 +421,22 @@ const PlanTracker = (() => {
       .sort(function (a, b) { return (a.start || '99') < (b.start || '99') ? -1 : (a.start || '99') > (b.start || '99') ? 1 : a.row - b.row; })
       .map(blockOut_);
     const day = readDay_(date);
-    const lists = {};
-    Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name); });
+    let lists = cacheGet_(CACHE_KEYS.lists);
+    if (!lists) {
+      lists = {};
+      Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name); });
+      cachePut_(CACHE_KEYS.lists, lists, 300);
+    }
+    let meta = cacheGet_(CACHE_KEYS.meta);
+    if (!meta) {
+      meta = { options: options_(L), routineCount: routineRows_().length };
+      cachePut_(CACHE_KEYS.meta, meta, 600);
+    }
+    const options = Object.assign({}, meta.options);
+    options.blockCategories = (options.blockCategories || CATEGORIES).slice();
+    L.rows.forEach(function (r) { if (r.category && options.blockCategories.indexOf(r.category) < 0) options.blockCategories.push(r.category); });
     return { version: VERSION, schema: 2, date: date, blocks: blocks, priorities: day.priorities, reflection: day.reflection,
-      lists: lists, options: options_(L), hasFocus: false, routineCount: routineRows_().length, updatedAt: new Date().toISOString() };
+      lists: lists, options: options, hasFocus: false, routineCount: meta.routineCount, updatedAt: new Date().toISOString() };
   }
 
   /** Values of a cell's dropdown (list or range rule), or null. */
@@ -454,8 +493,10 @@ const PlanTracker = (() => {
       setDate_(c.value);
     } else if (c.type === 'list' || c.type === 'listClear') {
       applyList_(c);
+      cacheDrop_(CACHE_KEYS.lists);
     } else if (c.type === 'category') {
       applyCategory_(c);
+      cacheDrop_(CACHE_KEYS.meta);
     }
   }
 
@@ -567,6 +608,7 @@ const PlanTracker = (() => {
   /* ---------- One-time setup / upgrade ---------- */
   function setup() {
     const ss = ss_();
+    cacheDrop_();
     ss.setSpreadsheetTimeZone(TZ);
     const report = [];
     report.push(migrateLog_());
