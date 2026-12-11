@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.2.0';
+  const VERSION = '2.3.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -83,16 +83,18 @@ const PlanTracker = (() => {
 
   function handle_(req) {
     if (TOKEN === 'CHANGE-ME' || req.token !== TOKEN) return json_({ ok: false, error: 'Unauthorized' });
+    const action = req.action || 'get';
+    const readOnly = action === 'get' || action === 'days' || action === 'history';
     const lock = LockService.getScriptLock();
-    lock.waitLock(20000);
+    if (!readOnly) lock.waitLock(20000); // reads never wait behind a write
     try {
       if (!ss_().getSheetByName(DAYS) || !isNewLog_()) throw new Error('Run setupPlanTracker once in the Apps Script editor, then redeploy');
-      const action = req.action || 'get';
-      if (action === 'get') return json_({ ok: true, data: read_() });
+      if (action === 'get') return json_({ ok: true, data: read_(req.date) });
+      if (action === 'days') return json_({ ok: true, days: daysRange_(req.from, req.to) });
       if (action === 'update') {
         (req.changes || []).forEach(apply_);
         SpreadsheetApp.flush();
-        return json_({ ok: true, data: read_() });
+        return json_({ ok: true, data: read_(req.view) });
       }
       if (action === 'switchDay' || action === 'newDay') {
         if (!isYmd(req.date)) throw new Error('Bad date');
@@ -104,7 +106,7 @@ const PlanTracker = (() => {
       if (action === 'buildDay') {
         buildDay_(req.date || activeDate_());
         SpreadsheetApp.flush();
-        return json_({ ok: true, data: read_() });
+        return json_({ ok: true, data: read_(req.date) });
       }
       if (action === 'refresh') { cacheDrop_(); return json_({ ok: true, data: read_() }); }
       if (action === 'history') return json_({ ok: true, history: history_() });
@@ -112,7 +114,7 @@ const PlanTracker = (() => {
     } catch (err) {
       return json_({ ok: false, error: String(err && err.message || err) });
     } finally {
-      lock.releaseLock();
+      if (!readOnly) lock.releaseLock();
     }
   }
 
@@ -414,8 +416,36 @@ const PlanTracker = (() => {
   function cacheDrop_(key) {
     try { CacheService.getScriptCache().removeAll(key ? [key] : [CACHE_KEYS.meta, CACHE_KEYS.lists]); } catch (e) { /* ignore */ }
   }
-  function read_() {
-    const date = activeDate_();
+  /** Blocks, Top 3 and reflection for every date from..to (at most 62 days), in one pass over the sheet. */
+  function daysRange_(from, to) {
+    if (!isYmd(from) || !isYmd(to) || from > to) throw new Error('Bad range');
+    const out = {};
+    const L = logRows_();
+    L.rows.forEach(function (r) {
+      if (r.date < from || r.date > to) return;
+      (out[r.date] = out[r.date] || { blocks: [] }).blocks.push(r);
+    });
+    Object.keys(out).forEach(function (d) {
+      out[d].blocks = out[d].blocks.sort(function (a, b) { return (a.start || '99') < (b.start || '99') ? -1 : (a.start || '99') > (b.start || '99') ? 1 : a.row - b.row; }).map(blockOut_);
+    });
+    const sh = sheet_(DAYS), last = sh.getLastRow();
+    if (last >= 2) {
+      const rng = sh.getRange(2, 1, last - 1, DAYS_HEAD.length);
+      const v = rng.getValues(), dsp = rng.getDisplayValues();
+      v.forEach(function (row, i) {
+        const d = ymdOf_(row[0], dsp[i][0]);
+        if (!d || d < from || d > to) return;
+        const o = out[d] = out[d] || { blocks: [] };
+        o.priorities = [0, 1, 2].map(function (k) { return { text: dsp[i][1 + k * 2], done: row[2 + k * 2] === true || String(row[2 + k * 2]).toUpperCase() === 'TRUE' }; });
+        o.reflection = {};
+        REFLECTION_KEYS.forEach(function (k, j) { o.reflection[k] = dsp[i][7 + j]; });
+        if (o.reflection.energy !== '' && !isNaN(Number(o.reflection.energy))) o.reflection.energy = Number(o.reflection.energy) + ' / 5';
+      });
+    }
+    return out;
+  }
+  function read_(ymd) {
+    const date = isYmd(ymd) ? ymd : activeDate_();
     const L = logRows_();
     const blocks = L.rows.filter(function (r) { return r.date === date; })
       .sort(function (a, b) { return (a.start || '99') < (b.start || '99') ? -1 : (a.start || '99') > (b.start || '99') ? 1 : a.row - b.row; })

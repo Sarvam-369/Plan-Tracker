@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '2.3.0';
+  const VERSION = '2.4.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme', days: 'pt.days' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -236,10 +236,14 @@
     } else if (c.type === 'blockDel') {
       d.blocks = d.blocks.filter((x) => x.id !== c.id);
     } else if (c.type === 'priority') {
-      const p = d.priorities[c.index];
+      if (c.date && c.date !== d.date) return;
+      const p = d.priorities && d.priorities[c.index];
+      if (!p) return;
       if ('done' in c) p.done = c.done;
       if ('text' in c) p.text = c.text;
     } else if (c.type === 'reflection') {
+      if (c.date && c.date !== d.date) return;
+      d.reflection = d.reflection || {};
       d.reflection[c.key] = c.value;
     } else if (c.type === 'date') {
       d.date = c.value;
@@ -261,21 +265,23 @@
   function scheduleFlush(ms = 700) {
     clearTimeout(flushTimer);
     flushTimer = setTimeout(flush, ms);
+    setStatus();
   }
   async function flush() {
     if (isDemo()) { state.pending = []; save(LS.pending, []); setStatus(); return; }
-    if (state.syncing) { scheduleFlush(1000); return; }
+    if (state.sending) { scheduleFlush(1000); return; }
     if (!state.pending.length) return;
     if (!navigator.onLine) { setStatus(); return; }
     // Take the queue; edits made while the request is in flight go into a fresh queue.
     const sending = state.pending;
     state.pending = [];
-    state.syncing = true; setStatus();
+    state.sending = true; setStatus();
     try {
       state.writes = (state.writes || 0) + 1;
-      const { data } = await api('update', { changes: sending });
+      const view = state.data && state.data.date;
+      const { data } = await api('update', { changes: sending, view });
       state.lastError = '';
-      if (!state.opening) { // while another day is opening, keep showing that day
+      if (state.data && data.date === state.data.date) { // still on the same day: take the sheet's copy
         state.pending.forEach((c) => applyLocal(c, data));
         state.data = data; save(LS.data, data); render();
       }
@@ -286,10 +292,11 @@
       state.lastError = e.message;
       scheduleFlush(15000);
     } finally {
-      state.syncing = false; setStatus();
+      state.sending = false; setStatus();
       if (state.pending.length && !state.lastError) scheduleFlush(300);
     }
   }
+  // Reads the open day from the sheet in the background. Never blocks the screen.
   async function refresh({ quiet = false } = {}) {
     if (isDemo()) {
       if (!state.data) { state.data = demoData(); save(LS.data, state.data); }
@@ -297,33 +304,57 @@
     }
     if (state.pending.length) { await flush(); if (state.pending.length) return; }
     if (!navigator.onLine) { setStatus(); return; }
-    state.syncing = true; setStatus();
+    state.reading = (state.reading || 0) + 1; setStatus();
     try {
       const writesBefore = state.writes || 0;
-      const { data } = await api('get');
-      // Ignore a read that started before an edit was sent: it would show the old value.
-      if (!state.pending.length && (state.writes || 0) === writesBefore) { state.data = data; save(LS.data, data); }
+      const want = state.data && state.data.date;
+      let { data } = await api('get', want ? { date: want } : {});
+      // A script older than 2.3 ignores the date: move its active day instead.
+      if (want && data.date !== want) ({ data } = await api('switchDay', { date: want }));
+      // Ignore a read that started before an edit was sent, or after the user moved to another day.
+      if (!state.pending.length && (state.writes || 0) === writesBefore && (!state.data || data.date === state.data.date || !want)) {
+        state.data = data; save(LS.data, data); render();
+      }
       state.lastError = '';
-      render();
+      preloadDays();
     } catch (e) {
       state.lastError = e.message;
       if (!quiet) toast('Sync failed: ' + e.message);
     } finally {
-      state.syncing = false; setStatus();
+      state.reading--; setStatus();
     }
+  }
+  // Loads two weeks either side of today in one call, so moving between days needs no waiting.
+  let lastPreload = 0;
+  async function preloadDays(force = false) {
+    if (isDemo() || !navigator.onLine || (!force && Date.now() - lastPreload < 5 * 60000)) return;
+    lastPreload = Date.now();
+    const shift = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const from = shift(-14), to = shift(14);
+    try {
+      const { days } = await api('days', { from, to });
+      const store = JSON.parse(localStorage.getItem(LS.days) || '{}');
+      const now = Date.now();
+      for (let d = from; d <= to; d = (() => { const m = d.split('-').map(Number); const x = new Date(Date.UTC(m[0], m[1] - 1, m[2] + 1)); return x.toISOString().slice(0, 10); })()) {
+        if (state.data && d === state.data.date) continue; // the open day is kept fresh by refresh()
+        const v = days[d] || { blocks: [] };
+        store[d] = { blocks: v.blocks || [], priorities: v.priorities || null, reflection: v.reflection || null, at: now };
+      }
+      localStorage.setItem(LS.days, JSON.stringify(store));
+    } catch { lastPreload = 0; /* older script without "days": fine, days load one by one */ }
   }
 
   /* ---------- Rendering ---------- */
   function setStatus() {
     const el = $('#syncStatus');
-    $('#syncBtn').classList.toggle('spin', state.syncing);
+    $('#syncBtn').classList.toggle('spin', !!(state.syncing || state.sending || state.reading > 0));
     el.className = 'sync-status';
     if (isDemo()) { el.textContent = 'Demo mode – connect your sheet in Settings'; el.classList.add('warn'); return; }
     if (state.opening) { el.textContent = 'Loading this day…'; return; }
     if (state.syncing) { el.textContent = 'Syncing…'; return; }
     if (!navigator.onLine) { el.textContent = `Offline${state.pending.length ? ` · ${state.pending.length} change(s) waiting` : ''}`; el.classList.add('warn'); return; }
     if (state.lastError) { el.textContent = `Not synced: ${state.lastError}`; el.classList.add('bad'); return; }
-    if (state.pending.length) { el.textContent = 'Saving…'; return; }
+    if (state.pending.length || state.sending) { el.textContent = 'Saved on phone · syncing…'; return; }
     const t = state.data?.updatedAt ? new Date(state.data.updatedAt) : null;
     el.textContent = t ? `Synced ${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
   }
@@ -452,35 +483,26 @@
   }
 
   /* ---------- Switching days ---------- */
-  // Saves the open day to the History tab and opens another one (its saved data, or a fresh day).
+  // Opens another day at once from the copy on this phone, then checks the sheet in the background.
   async function openDay(ymd) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd || '') || (state.data && ymd === state.data.date)) return;
     if (isDemo()) { const d = demoData(); d.date = ymd; d.blocks.forEach((b) => { b.status = b.status === NOT_COUNTED ? b.status : ''; b.actual = ''; b.reason = ''; }); state.data = d; save(LS.data, d); render(); toast('Opened ' + fmtDate(ymd) + ' (demo)'); return; }
-    if (!navigator.onLine) { toast('Go online to change the day'); return; }
-    // Show the day straight away (the copy on this phone, or an empty day), then load it from the sheet.
     const hit = cachedDay(ymd);
-    const prevData = state.data;
+    const blankTop3 = [0, 1, 2].map(() => ({ text: '', done: false }));
     state.data = Object.assign({}, state.data, {
       date: ymd,
       blocks: hit ? hit.blocks : [],
-      priorities: hit ? hit.priorities : [0, 1, 2].map(() => ({ text: '', done: false })),
-      reflection: hit ? hit.reflection : {},
+      priorities: (hit && hit.priorities) || blankTop3,
+      reflection: (hit && hit.reflection) || {},
     });
-    state.opening = true;
-    render();
-    try {
-      if (state.pending.length) await flush();
-      if (state.pending.length) throw new Error('your last edits are not saved yet');
-      state.syncing = true; setStatus();
-      state.writes = (state.writes || 0) + 1;
-      const { data } = await api('switchDay', { date: ymd });
-      state.data = data; state.lastError = ''; save(LS.data, data);
-      render();
-      if ($('#view-calendar').classList.contains('active')) renderCalendar();
-    } catch (e) {
-      state.data = prevData; render();
-      toast('Could not open day: ' + e.message);
-    } finally { state.opening = false; state.syncing = false; setStatus(); }
+    // Edits waiting for this day are shown on top of the stored copy.
+    state.pending.forEach((c) => applyLocal(c, state.data));
+    state.opening = !hit;
+    render(); setStatus();
+    if ($('#view-calendar').classList.contains('active')) renderCalendar();
+    if (!navigator.onLine) { state.opening = false; setStatus(); return; }
+    try { await refresh({ quiet: !!hit }); }
+    finally { state.opening = false; setStatus(); }
   }
 
   async function fillFromRoutine() {
@@ -1329,7 +1351,8 @@
   save(LS.pending, state.pending);
   if (!state.data) state.data = isDemo() ? demoData() : null;
   render(); setStatus();
-  refresh({ quiet: true });
+  // Always start on today (from the phone copy at once), then check the sheet.
+  if (state.data && !isDemo() && state.data.date !== todayYmd()) openDay(todayYmd()); else refresh({ quiet: true });
   if (isDemo() && !load(LS.config, null)) showView('settings');
 
   if ('serviceWorker' in navigator) {
