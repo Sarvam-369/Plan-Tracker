@@ -144,7 +144,7 @@
     if (b.status === 'Partly' || b.status === 'Partially') return 'Needs Focus';
     return 'Off Track';
   }
-  // Minutes-weighted, like the sheet: (done + ½ partly) / minutes of logged, counted blocks.
+  // Minutes-weighted, like the sheet: (done + ½ partly + ¼ partially) / minutes of logged, counted blocks (Moved and Not Counted left out).
   function metrics(d) {
     const logged = d.blocks.filter((b) => b.status && b.status !== NOT_COUNTED && b.status !== 'Moved');
     const w = (b) => STATUS_WEIGHT[b.status] || 0;
