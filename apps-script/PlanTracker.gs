@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.0.0';
+  const VERSION = '2.2.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -97,7 +97,7 @@ const PlanTracker = (() => {
       if (action === 'switchDay' || action === 'newDay') {
         if (!isYmd(req.date)) throw new Error('Bad date');
         setDate_(req.date);
-        if (req.build !== false) buildDay_(req.date);
+        if (req.build === true) buildDay_(req.date); // new days open empty; "Fill from routine" is a button
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
@@ -106,6 +106,7 @@ const PlanTracker = (() => {
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
+      if (action === 'refresh') { cacheDrop_(); return json_({ ok: true, data: read_() }); }
       if (action === 'history') return json_({ ok: true, history: history_() });
       return json_({ ok: false, error: 'Unknown action' });
     } catch (err) {
@@ -200,18 +201,33 @@ const PlanTracker = (() => {
     return { id: o.id, start: o.start, end: o.end, minutes: o.minutes, category: o.category, planned: o.planned,
       actual: o.actual, status: o.status, reason: o.reason, notes: o.notes };
   }
-  /** Writes one log row. Never touches the Minutes column (it is an array formula). */
+  /** Writes one log row in two calls (columns before and after Minutes). Never touches Minutes (array formula). */
   function writeLogRow_(sh, C, row, fields) {
-    Object.keys(fields).forEach(function (k) {
-      if (!C[k] || k === 'minutes' || k === 'row') return;
+    const keys = Object.keys(fields).filter(function (k) { return C[k] && k !== 'minutes' && k !== 'row'; });
+    if (!keys.length) return;
+    const cols = keys.map(function (k) { return C[k]; });
+    const lo = Math.min.apply(null, cols), hi = Math.max.apply(null, cols);
+    const rng = sh.getRange(row, lo, 1, hi - lo + 1);
+    const cur = rng.getValues()[0];
+    const fmts = rng.getNumberFormats()[0];
+    let fmtChanged = false;
+    keys.forEach(function (k) {
       let v = fields[k];
-      if (k === 'date') v = toDate_(v);
-      else if (k === 'start' || k === 'end') v = dayFrac_(v);
+      if (k === 'date') { v = toDate_(v); fmts[C[k] - lo] = 'yyyy-mm-dd'; fmtChanged = true; }
+      else if (k === 'start' || k === 'end') { v = dayFrac_(v); fmts[C[k] - lo] = 'HH:mm'; fmtChanged = true; }
       else v = String(v == null ? '' : v);
-      const cell = sh.getRange(row, C[k]);
-      cell.setValue(v);
-      if (k === 'start' || k === 'end') cell.setNumberFormat('HH:mm');
-      if (k === 'date') cell.setNumberFormat('yyyy-mm-dd');
+      cur[C[k] - lo] = v;
+    });
+    // Split around the Minutes column so its array formula is never overwritten.
+    const parts = [];
+    let a = lo;
+    for (let c = lo; c <= hi + 1; c++) {
+      if (c === C.minutes || c === hi + 1) { if (c > a) parts.push([a, c - 1]); a = c + 1; }
+    }
+    parts.forEach(function (p) {
+      const r = sh.getRange(row, p[0], 1, p[1] - p[0] + 1);
+      r.setValues([cur.slice(p[0] - lo, p[1] - lo + 1)]);
+      if (fmtChanged) r.setNumberFormats([fmts.slice(p[0] - lo, p[1] - lo + 1)]);
     });
   }
   function findRowById_(sh, C, id) {
@@ -221,11 +237,59 @@ const PlanTracker = (() => {
     for (let i = 0; i < ids.length; i++) if (String(ids[i][0]).trim() === String(id)) return i + 2;
     return 0;
   }
+  /** Last row that has a date. getLastRow() is no use here: the Minutes array formula fills the whole column. */
+  function lastDataRow_(sh, C) {
+    const last = sh.getLastRow();
+    if (last < 2) return 1;
+    const d = sh.getRange(2, C.date, last - 1, 1).getDisplayValues();
+    for (let i = d.length - 1; i >= 0; i--) if (String(d[i][0]).trim() !== '') return i + 2;
+    return 1;
+  }
+  /** Moves every block up into one sorted run (date, then start) with no empty rows between. */
+  function compactLog_() {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const last = sh.getLastRow();
+    if (last < 2) return 'Schedule Log is empty';
+    const width = Math.max.apply(null, LOG_KEYS.map(function (k) { return C[k]; }));
+    const vals = sh.getRange(2, 1, last - 1, width).getValues();
+    const num = function (v) { return v instanceof Date ? v.getTime() : (v === '' ? Infinity : Number(v) || 0); };
+    const keep = vals.filter(function (r) { return r[C.date - 1] !== '' && r[C.date - 1] != null; });
+    keep.sort(function (a, b) {
+      return (num(a[C.date - 1]) - num(b[C.date - 1])) || (num(a[C.start - 1]) - num(b[C.start - 1]));
+    });
+    LOG_KEYS.forEach(function (k) {
+      if (k === 'minutes' || !C[k]) return;
+      const col = C[k];
+      sh.getRange(2, col, last - 1, 1).clearContent();
+      if (keep.length) {
+        const r = sh.getRange(2, col, keep.length, 1);
+        r.setValues(keep.map(function (x) { return [x[col - 1]]; }));
+        if (k === 'date') r.setNumberFormat('yyyy-mm-dd');
+        if (k === 'start' || k === 'end') r.setNumberFormat('HH:mm');
+      }
+    });
+    return 'Schedule Log tidied: ' + keep.length + ' blocks, no gaps';
+  }
+  /** Removes future days that were copied from Routine and never touched (no Actual, Notes, Reason or Status). */
+  function clearUnusedFutureDays_() {
+    const today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+    const L = logRows_();
+    const used = {};
+    L.rows.forEach(function (r) {
+      if (r.actual || r.notes || r.reason || (r.status && r.status !== 'Not Counted')) used[r.date] = true;
+    });
+    const drop = L.rows.filter(function (r) { return r.date > today && !used[r.date]; })
+      .map(function (r) { return r.row; }).sort(function (a, b) { return b - a; });
+    drop.forEach(function (row) { L.sh.deleteRow(row); });
+    const days = {}; L.rows.forEach(function (r) { if (r.date > today && !used[r.date]) days[r.date] = 1; });
+    if (activeDate_() > today && days[activeDate_()]) setDate_(today);
+    return drop.length ? 'Removed unused future days: ' + Object.keys(days).sort().join(', ') : '';
+  }
   function addBlock_(ymd, fields) {
     const sh = sheet_(LOG), C = logCols_(sh);
     const id = fields.id || newId_();
     if (findRowById_(sh, C, id)) return updateBlock_(id, fields); // a retried add
-    const row = Math.max(sh.getLastRow(), 1) + 1;
+    const row = lastDataRow_(sh, C) + 1;
     const f = Object.assign({}, fields, { date: ymd, id: id });
     writeLogRow_(sh, C, row, f);
     return id;
@@ -284,7 +348,7 @@ const PlanTracker = (() => {
       .sort(function (a, b) { return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; });
     if (!todo.length) return 0;
     const sh = L.sh, C = L.C;
-    const start = Math.max(sh.getLastRow(), 1) + 1;
+    const start = lastDataRow_(sh, C) + 1;
     // Write column by column (the Minutes column must stay empty for its array formula).
     const put = function (k, fn, fmt) {
       if (!C[k]) return;
@@ -339,6 +403,17 @@ const PlanTracker = (() => {
     const v = sh.getRange('C3').getValue();
     return ymdOf_(v, sh.getRange('C3').getDisplayValue()) || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
   }
+  /* Short-lived cache for the parts that rarely change (dropdowns, routine size, To-Do/Dates/Notes). */
+  const CACHE_KEYS = { meta: 'pt.meta.v1', lists: 'pt.lists.v1' };
+  function cacheGet_(key) {
+    try { const v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  }
+  function cachePut_(key, val, secs) {
+    try { CacheService.getScriptCache().put(key, JSON.stringify(val), secs); } catch (e) { /* too big or no cache: skip */ }
+  }
+  function cacheDrop_(key) {
+    try { CacheService.getScriptCache().removeAll(key ? [key] : [CACHE_KEYS.meta, CACHE_KEYS.lists]); } catch (e) { /* ignore */ }
+  }
   function read_() {
     const date = activeDate_();
     const L = logRows_();
@@ -346,10 +421,22 @@ const PlanTracker = (() => {
       .sort(function (a, b) { return (a.start || '99') < (b.start || '99') ? -1 : (a.start || '99') > (b.start || '99') ? 1 : a.row - b.row; })
       .map(blockOut_);
     const day = readDay_(date);
-    const lists = {};
-    Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name); });
+    let lists = cacheGet_(CACHE_KEYS.lists);
+    if (!lists) {
+      lists = {};
+      Object.keys(LISTS).forEach(function (name) { lists[name] = readList_(name); });
+      cachePut_(CACHE_KEYS.lists, lists, 300);
+    }
+    let meta = cacheGet_(CACHE_KEYS.meta);
+    if (!meta) {
+      meta = { options: options_(L), routineCount: routineRows_().length };
+      cachePut_(CACHE_KEYS.meta, meta, 600);
+    }
+    const options = Object.assign({}, meta.options);
+    options.blockCategories = (options.blockCategories || CATEGORIES).slice();
+    L.rows.forEach(function (r) { if (r.category && options.blockCategories.indexOf(r.category) < 0) options.blockCategories.push(r.category); });
     return { version: VERSION, schema: 2, date: date, blocks: blocks, priorities: day.priorities, reflection: day.reflection,
-      lists: lists, options: options_(L), hasFocus: false, routineCount: routineRows_().length, updatedAt: new Date().toISOString() };
+      lists: lists, options: options, hasFocus: false, routineCount: meta.routineCount, updatedAt: new Date().toISOString() };
   }
 
   /** Values of a cell's dropdown (list or range rule), or null. */
@@ -406,8 +493,10 @@ const PlanTracker = (() => {
       setDate_(c.value);
     } else if (c.type === 'list' || c.type === 'listClear') {
       applyList_(c);
+      cacheDrop_(CACHE_KEYS.lists);
     } else if (c.type === 'category') {
       applyCategory_(c);
+      cacheDrop_(CACHE_KEYS.meta);
     }
   }
 
@@ -519,17 +608,18 @@ const PlanTracker = (() => {
   /* ---------- One-time setup / upgrade ---------- */
   function setup() {
     const ss = ss_();
+    cacheDrop_();
     ss.setSpreadsheetTimeZone(TZ);
     const report = [];
     report.push(migrateLog_());
     report.push(ensureRoutine_());
     report.push(ensureDays_());
+    report.push(compactLog_());
     writeHistoryFormulas_();
     writeViewFormulas_();
     report.push('History and Daily schedule formulas updated');
     report.push(installTrigger());
-    const cur = activeDate_();
-    buildDay_(cur);
+    report.push(clearUnusedFutureDays_());
     SpreadsheetApp.flush();
     const msg = report.filter(String).join('\n');
     Logger.log(msg);
@@ -618,7 +708,7 @@ const PlanTracker = (() => {
       sh.getRange('H2').setValue('Days: Daily, Weekdays, Weekends, Mon-Sat, or a list like Mon, Wed, Fri');
       sh.getRange('H3').setValue('Start / End: any length, e.g. 08:30 to 11:00. Overnight is fine (23:30 to 06:00).');
       sh.getRange('H4').setValue('Counts: No = shown but not counted in adherence (sleep, meals).');
-      sh.getRange('H5').setValue('Each new day is filled from these rows the first time it is opened, and by a nightly job.');
+      sh.getRange('H5').setValue('New days open empty. Press "Fill from routine" in the app to copy these rows into a day.');
       sh.getRange('H6').setValue('Changing a row here affects future days only.');
       note = 'Routine tab created with a starter week (edit it to match your real routine)';
     }
@@ -666,16 +756,19 @@ const PlanTracker = (() => {
     sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
     sh.setFrozenRows(1);
     const lg = "'" + LOG + "'!";
-    const lets = 'LET(dates,' + lg + '$A$2:$A,sts,' + lg + '$H$2:$H,mins,' + lg + '$D$2:$D,cats,' + lg + '$E$2:$E,';
-    const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + lets + body + '))))'; };
+    // No LET here: Sheets refuses LET names bound to open-ended ranges on another tab ("Formula parse error").
+    const D = lg + '$A$2:$A', S = lg + '$H$2:$H', M = lg + '$D$2:$D', C = lg + '$E$2:$E';
+    const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + body + ')))'; };
+    const sum = function (crit) { return 'SUMIFS(' + M + ',' + D + ',day' + crit + ')'; };
+    const counted = sum(',' + S + ',"<>Not Counted",' + S + ',"<>"');
     sh.getRange('A2').setFormula('=IFERROR(SORT(UNIQUE(FILTER(' + lg + 'A2:A,' + lg + 'A2:A<>""))),"")');
-    sh.getRange('B2').setFormula(map('cnt,SUMIFS(mins,dates,day,sts,"<>Not Counted",sts,"<>"),IF(cnt=0,"",(SUMIFS(mins,dates,day,sts,"Done")+0.5*SUMIFS(mins,dates,day,sts,"Partly"))/cnt))'));
-    sh.getRange('C2').setFormula(map('ROUND((SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Done")+0.5*SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Partly"))/60,2))'));
-    sh.getRange('D2').setFormula(map('COUNTIFS(dates,day,sts,"<>Not Counted",sts,"<>"))'));
-    sh.getRange('E2').setFormula(map('COUNTIFS(dates,day,sts,"Done"))'));
-    sh.getRange('F2').setFormula(map('COUNTIFS(dates,day,sts,"Partly"))'));
-    sh.getRange('G2').setFormula(map('COUNTIFS(dates,day,sts,"Missed"))'));
-    sh.getRange('H2').setFormula(map('ROUND(SUMIFS(mins,dates,day,sts,"<>Not Counted")/60,2))'));
+    sh.getRange('B2').setFormula(map('IF(' + counted + '=0,"",(' + sum(',' + S + ',"Done"') + '+0.5*' + sum(',' + S + ',"Partly"') + ')/' + counted + ')'));
+    sh.getRange('C2').setFormula(map('ROUND((' + sum(',' + C + ',"Deep Work",' + S + ',"Done"') + '+0.5*' + sum(',' + C + ',"Deep Work",' + S + ',"Partly"') + ')/60,2)'));
+    sh.getRange('D2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"<>Not Counted",' + S + ',"<>")'));
+    sh.getRange('E2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Done")'));
+    sh.getRange('F2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Partly")'));
+    sh.getRange('G2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Missed")'));
+    sh.getRange('H2').setFormula(map('ROUND(' + sum(',' + S + ',"<>Not Counted"') + '/60,2)'));
     sh.getRange('I2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(LET(rowNum,MATCH(day,Days!$A$2:$A,0),(INDEX(Days!$C$2:$C,rowNum)=TRUE)+(INDEX(Days!$E$2:$E,rowNum)=TRUE)+(INDEX(Days!$G$2:$G,rowNum)=TRUE)),""))))');
     sh.getRange('J2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(INDEX(Days!$L$2:$L,MATCH(day,Days!$A$2:$A,0)),""))))');
     sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
@@ -730,14 +823,13 @@ const PlanTracker = (() => {
     const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'planTrackerNightly'; });
     if (has) return 'Nightly job already installed';
     ScriptApp.newTrigger('planTrackerNightly').timeBased().everyDays(1).atHour(0).nearMinute(15).inTimezone(TZ).create();
-    return 'Nightly job installed (fills each new day from Routine just after midnight)';
+    return 'Nightly job installed (moves the sheet to the new day just after midnight)';
   }
   function nightly() {
     const lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
       const today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
-      buildDay_(today);
       setDate_(today);
     } finally { lock.releaseLock(); }
   }
