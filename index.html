@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.4.0">
+  <link rel="stylesheet" href="styles.css?v=2.5.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { const t = JSON.parse(localStorage.getItem('pt.theme')) || {}; const r = document.documentElement;
@@ -63,7 +63,7 @@
         <div class="kpi kpi-wide">
           <div class="kpi-top"><span class="kpi-label">Plan adherence</span><span class="kpi-value" id="kpiAdherence">–</span></div>
           <div class="bar"><div class="bar-fill" id="kpiBar"></div></div>
-          <div class="kpi-sub">By minutes: done 1 · partly ½ · "not counted" left out</div>
+          <div class="kpi-sub">By minutes: done 1 · partly ½ · partially ¼ · moved &amp; not counted left out</div>
         </div>
         <div class="kpi"><span class="kpi-label">Avg focus</span><span class="kpi-value" id="kpiFocus">–</span><span class="kpi-sub">out of 5</span></div>
         <div class="kpi"><span class="kpi-label">Deep work</span><span class="kpi-value" id="kpiDeep">–</span><span class="kpi-sub">hours done</span></div>
@@ -241,25 +241,45 @@
       <button class="icon-btn" id="sheetClose" aria-label="Close">✕</button>
     </div>
     <form class="form" id="blockForm" autocomplete="off">
-      <div class="time-row">
-        <label>Start<input name="start" type="time" step="300" required></label>
-        <label>End<input name="end" type="time" step="300" required></label>
-      </div>
-      <div class="field">
-        <span class="field-label">Length <b class="dur" id="durLabel"></b></span>
-        <div class="len-chips" id="lenChips"></div>
+      <div class="time-grid">
+        <span class="field-label">Plan</span>
+        <input name="start" class="tm" type="text" inputmode="numeric" placeholder="09:00" maxlength="5" aria-label="Planned start" required>
+        <span class="dash">–</span>
+        <input name="end" class="tm" type="text" inputmode="numeric" placeholder="10:00" maxlength="5" aria-label="Planned end" required>
+        <b class="dur" id="durLabel"></b>
+        <span class="field-label">Actual</span>
+        <input name="actualStart" class="tm" type="text" inputmode="numeric" placeholder="--:--" maxlength="5" aria-label="Actual start">
+        <span class="dash">–</span>
+        <input name="actualEnd" class="tm" type="text" inputmode="numeric" placeholder="--:--" maxlength="5" aria-label="Actual end">
+        <button type="button" class="linkbtn" id="samePlanTime">= plan</button>
       </div>
       <label>Planned task<input name="planned" type="text" required></label>
       <div id="blockCatBox"></div>
       <div class="field">
-        <span class="field-label">Status</span>
-        <div class="seg status-seg" id="statusSeg" role="radiogroup" aria-label="Status"></div>
+        <div class="status-head">
+          <span class="field-label">Status <b id="statusLabel"></b></span>
+          <div class="status-opts">
+            <button type="button" class="mini-chip" id="movedBtn" aria-pressed="false">Moved</button>
+            <label class="switch"><input type="checkbox" id="ncToggle"><span class="track"></span><span class="sw-text">Not counted</span></label>
+          </div>
+        </div>
+        <div class="status-line" id="statusLine" role="slider" aria-label="How much was done" tabindex="0">
+          <div class="sl-track"><div class="sl-fill" id="slFill"></div></div>
+          <button type="button" data-v="Missed" style="left:0%"><i></i><span>Missed</span></button>
+          <button type="button" data-v="Partially" style="left:25%"><i></i><span>Partially</span></button>
+          <button type="button" data-v="Partly" style="left:50%"><i></i><span>Partly</span></button>
+          <button type="button" data-v="Done" style="left:100%"><i></i><span>Done</span></button>
+        </div>
+        <div class="move-box" id="moveBox" hidden>
+          <span class="field-label">When will this be done?</span>
+          <div class="move-row">
+            <input name="moveDate" type="date" aria-label="New date">
+            <input name="moveTime" class="tm" type="text" inputmode="numeric" placeholder="09:00" maxlength="5" aria-label="New start time">
+          </div>
+          <span class="hint">Saved in Notes, and the block at that time on that day is updated (or the task is added there).</span>
+        </div>
       </div>
       <label id="actualLabel">Actual (only if different from plan)<input name="actual" type="text" placeholder="Leave empty if you did what was planned"></label>
-      <div class="field" id="reasonField" hidden>
-        <span class="field-label">Why?</span>
-        <div class="len-chips" id="reasonSeg" role="radiogroup" aria-label="Reason"></div>
-      </div>
       <label>Notes<textarea name="notes" rows="2"></textarea></label>
       <div class="row-btns">
         <button class="btn ghost" type="button" id="copyPlanBtn">Done as planned</button>
@@ -270,6 +290,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=2.4.0"></script>
+  <script src="app.js?v=2.5.0"></script>
 </body>
 </html>

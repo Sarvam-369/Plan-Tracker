@@ -1,6 +1,6 @@
 /* Offline support: cache the app shell; never cache calls to the sheet. */
-const CACHE = 'plan-tracker-v2.4.0';
-const SHELL = ['./', 'index.html', 'styles.css?v=2.4.0', 'app.js?v=2.4.0', 'manifest.webmanifest',
+const CACHE = 'plan-tracker-v2.5.0';
+const SHELL = ['./', 'index.html', 'styles.css?v=2.5.0', 'app.js?v=2.5.0', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
