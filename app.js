@@ -1,15 +1,15 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '2.5.0';
+  const VERSION = '2.6.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme', days: 'pt.days' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
   ];
-  const CATS = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
+  const CATS = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Swadhyay Bhajan', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
   const CAT_CLASS = {
     'Deep Work': 'cat-deep', 'Shallow Work': 'cat-shallow', 'Meetings': 'cat-meet', 'Health & Fitness': 'cat-health',
-    'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn', 'Seva': 'cat-meet', 'Family': 'cat-health'
+    'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn', 'Seva': 'cat-meet', 'Family': 'cat-health', 'Swadhyay Bhajan': 'cat-swadhyay'
   };
   const STATUSES = ['Done', 'Partly', 'Partially', 'Missed', 'Not Counted'];
   const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Moved to later', 'Other'];
@@ -151,9 +151,10 @@
     const tot = logged.reduce((a, b) => a + blockMin(b), 0);
     const score = logged.reduce((a, b) => a + w(b) * blockMin(b), 0);
     const deepMin = d.blocks.filter((b) => b.category === 'Deep Work').reduce((a, b) => a + w(b) * blockMin(b), 0);
+    const swMin = logged.filter((b) => /swadhyay/i.test(b.category || '')).reduce((a, b) => a + w(b) * blockMin(b), 0);
     const done = logged.filter((b) => w(b) === 1).length;
     const doneMin = logged.reduce((a, b) => a + (w(b) === 1 ? blockMin(b) : 0), 0);
-    return { adherence: tot ? score / tot : 0, avg: 0, deep: deepMin / 60, done, doneMin, logged: logged.length };
+    return { adherence: tot ? score / tot : 0, avg: 0, deep: deepMin / 60, swadhyay: swMin / 60, done, doneMin, logged: logged.length };
   }
 
   /* ---------- API ---------- */
@@ -181,6 +182,10 @@
 
   /* ---------- Pending edits queue ---------- */
   function queue(change) {
+    if (change.type === 'dayClear') {
+      const ids = new Set((state.data.date === change.date ? state.data.blocks : []).map((b) => b.id));
+      state.pending = state.pending.filter((c) => !((c.date === change.date && c.type !== 'move') || (c.id && ids.has(c.id))));
+    }
     const p = state.pending;
     if (change.type === 'list' || change.type === 'listClear') {
       // Merge edits to the same row, but never across a delete.
@@ -239,6 +244,9 @@
       d.blocks.push(b); sortBlocks(d.blocks);
     } else if (c.type === 'blockDel') {
       d.blocks = d.blocks.filter((x) => x.id !== c.id);
+    } else if (c.type === 'dayClear') {
+      if (c.date !== d.date) return;
+      d.blocks = []; d.priorities = [0, 1, 2].map(() => ({ text: '', done: false })); d.reflection = {};
     } else if (c.type === 'move') {
       const b = d.blocks.find((x) => x.id === c.id);
       if (b) { b.status = 'Moved'; b.notes = ((b.notes || '').replace(/(?: · )?Moved to [^·]*/g, '').trim() + (b.notes ? ' · ' : '') + 'Moved to ' + fmtDate(c.toDate) + ', ' + c.toStart).replace(/^ · /, ''); b.alignment = alignment(b); }
@@ -386,6 +394,8 @@
     $('#kpiFocus').closest('.kpi').hidden = !hasFocus();
     $('.kpis').classList.toggle('no-focus', !hasFocus());
     $('#kpiDeep').textContent = fmtHrs(m.deep * 60) + ' h';
+    $('#kpiSwadhyay').textContent = fmtHrs((m.swadhyay || 0) * 60) + ' h';
+    $('#clearDayBtn').hidden = isDemo() || !(d.blocks.length || (d.priorities || []).some((p) => p.text || p.done) || Object.values(d.reflection || {}).some(Boolean));
     $('#kpiDone').textContent = `${m.done} / ${m.logged}`;
 
     renderPriorities(d);
@@ -946,6 +956,29 @@
     });
 
     // Open a day (filled from Routine if it has no blocks yet)
+    // Delete one day / everything
+    $('#clearDayBtn').addEventListener('click', () => {
+      const d = state.data; if (!d) return;
+      if (!confirm('Delete all blocks, Top 3 and reflection for ' + fmtDate(d.date) + '? This removes them from the sheet too.')) return;
+      queue({ type: 'dayClear', date: d.date });
+      try { const days = JSON.parse(localStorage.getItem(LS.days) || '{}'); delete days[d.date]; localStorage.setItem(LS.days, JSON.stringify(days)); } catch { /* ignore */ }
+      toast('Day cleared');
+    });
+    $('#resetAllBtn').addEventListener('click', async () => {
+      if (isDemo()) return toast('Connect your sheet first');
+      const typed = prompt('This deletes every day in Schedule Log and Days (Routine, To-Do, Dates and Notes stay).\nType DELETE to confirm.');
+      if (typed !== 'DELETE') { if (typed != null) toast('Not reset: you need to type DELETE'); return; }
+      if (!navigator.onLine) return toast('Go online to reset');
+      try {
+        state.pending = []; save(LS.pending, []);
+        localStorage.removeItem(LS.days);
+        state.writes = (state.writes || 0) + 1;
+        const { data } = await api('resetAll', { confirm: 'DELETE', view: state.data && state.data.date });
+        state.data = data; save(LS.data, data); render(); preloadDays(true);
+        toast('All tracking data deleted');
+      } catch (e) { toast('Reset failed: ' + e.message); }
+    });
+
     $('#newDayDate').value = todayYmd();
     $('#newDayBtn').addEventListener('click', async () => {
       const date = $('#newDayDate').value;
