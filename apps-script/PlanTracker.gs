@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.5.0';
+  const VERSION = '2.6.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -36,7 +36,7 @@ const PlanTracker = (() => {
   const DAYS_HEAD = ['Date', 'Priority 1', 'P1 Done', 'Priority 2', 'P2 Done', 'Priority 3', 'P3 Done',
     'Biggest Win', 'Main Distraction', 'Plan vs. Actual Gap', "Tomorrow's Fix", 'Energy (1-5)'];
   const REFLECTION_KEYS = ['win', 'distraction', 'gap', 'fix', 'energy'];
-  const CATEGORIES = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
+  const CATEGORIES = ['Deep Work', 'Shallow Work', 'Learning', 'Seva', 'Swadhyay Bhajan', 'Family', 'Health & Fitness', 'Personal', 'Meetings', 'Rest & Sleep'];
   // Weights in adherence: Done 1, Partly 0.5, Partially 0.25, Missed 0. Not Counted is left out.
   // Moved: the block was rescheduled. "Moved to <date> <time>" goes in its Notes, and the block at that time on the
   // new date gets a note (or a copy of the task is added there if nothing is planned then).
@@ -111,6 +111,12 @@ const PlanTracker = (() => {
         buildDay_(req.date || activeDate_());
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_(req.date) });
+      }
+      if (action === 'resetAll') {
+        if (req.confirm !== 'DELETE') throw new Error('Reset needs confirm: DELETE');
+        resetAll_();
+        SpreadsheetApp.flush();
+        return json_({ ok: true, data: read_(req.view) });
       }
       if (action === 'refresh') { cacheDrop_(); return json_({ ok: true, data: read_() }); }
       if (action === 'history') return json_({ ok: true, history: history_() });
@@ -292,6 +298,36 @@ const PlanTracker = (() => {
     if (activeDate_() > today && days[activeDate_()]) setDate_(today);
     return drop.length ? 'Removed unused future days: ' + Object.keys(days).sort().join(', ') : '';
   }
+  /** Deletes rows in groups of neighbours, bottom first (fast and keeps row numbers valid). */
+  function deleteRows_(sh, rows) {
+    rows = rows.slice().sort(function (a, b) { return b - a; });
+    let i = 0;
+    while (i < rows.length) {
+      let j = i;
+      while (j + 1 < rows.length && rows[j + 1] === rows[j] - 1) j++;
+      sh.deleteRows(rows[j], j - i + 1);
+      i = j + 1;
+    }
+    if (rows.length) sh.insertRowsAfter(sh.getMaxRows(), rows.length); // keep the sheet the same size
+  }
+  function ensureRows_(sh, lastRow) {
+    if (sh.getMaxRows() < lastRow) sh.insertRowsAfter(sh.getMaxRows(), lastRow - sh.getMaxRows() + 50);
+  }
+  /** Removes every block of one day and its Top 3 / reflection row. */
+  function clearDay_(ymd) {
+    if (!isYmd(ymd)) throw new Error('Bad date');
+    const L = logRows_();
+    deleteRows_(L.sh, L.rows.filter(function (r) { return r.date === ymd; }).map(function (r) { return r.row; }));
+    const d = daysRow_(ymd, false);
+    if (d.row) d.sh.deleteRow(d.row);
+  }
+  /** Empties Schedule Log and Days (Routine, To-Do, Dates and Notes are kept). */
+  function resetAll_() {
+    const L = logRows_();
+    deleteRows_(L.sh, L.rows.map(function (r) { return r.row; }));
+    const sh = sheet_(DAYS), last = sh.getLastRow();
+    if (last >= 2) sh.getRange(2, 1, last - 1, DAYS_HEAD.length).clearContent();
+  }
   function prettyDay_(ymd) { // "2026-12-16" -> "Wed 16 Dec"
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
     return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dowOf_(ymd)] + ' ' + Number(m[3]) + ' ' +
@@ -327,6 +363,7 @@ const PlanTracker = (() => {
     const id = fields.id || newId_();
     if (findRowById_(sh, C, id)) return updateBlock_(id, fields); // a retried add
     const row = lastDataRow_(sh, C) + 1;
+    ensureRows_(sh, row);
     const f = Object.assign({}, fields, { date: ymd, id: id });
     writeLogRow_(sh, C, row, f);
     return id;
@@ -386,6 +423,7 @@ const PlanTracker = (() => {
     if (!todo.length) return 0;
     const sh = L.sh, C = L.C;
     const start = lastDataRow_(sh, C) + 1;
+    ensureRows_(sh, start + todo.length - 1);
     // Write column by column (the Minutes column must stay empty for its array formula).
     const put = function (k, fn, fmt) {
       if (!C[k]) return;
@@ -541,6 +579,8 @@ const PlanTracker = (() => {
       updateBlock_(c.id, c.fields || {});
     } else if (c.type === 'blockDel') {
       deleteBlock_(c.id);
+    } else if (c.type === 'dayClear') {
+      clearDay_(c.date);
     } else if (c.type === 'move') {
       moveBlock_(c.id, c.toDate, c.toStart);
     } else if (c.type === 'priority') {
@@ -764,6 +804,7 @@ const PlanTracker = (() => {
     sh.getRange(2, C.status, n, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).setAllowInvalid(true).build());
     sh.getRange(2, C.reason, n, 1).setDataValidation(listRule_(REASONS));
     const cats = (dropdown_(sh.getRange(2, C.category)) || CATEGORIES).slice(); // keep the user's own list
+    if (cats.indexOf('Swadhyay Bhajan') < 0) cats.push('Swadhyay Bhajan'); // has its own card on the dashboard (2.6)
     sh.getRange(2, C.category, n, 1).getDisplayValues().forEach(function (r) { const v = String(r[0]).trim(); if (v && cats.indexOf(v) < 0) cats.push(v); });
     sh.getRange(2, C.category, n, 1).setDataValidation(listRule_(cats));
     sh.setColumnWidth(C.planned, 200); sh.setColumnWidth(C.actual, 200); sh.setColumnWidth(C.notes, 200);

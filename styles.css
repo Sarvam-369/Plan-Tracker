@@ -443,3 +443,10 @@ body.selecting .item.selected::after { content: "✓"; position: absolute; top: 
 .move-box .hint { font-size: 12px; font-weight: 500; color: var(--muted); }
 .pill.st-Moved { background: var(--move-soft); color: var(--move); }
 @media (prefers-color-scheme: dark) { :root:not([data-mode=light]):not([data-mode=dark]) { --quarter: #e8c35a; --quarter-soft: #3a3012; } }
+
+/* v2.6 */
+.kpis.no-focus:not(#agendaKpis):not(#dateKpis) { grid-template-columns: 1fr 1fr 1fr; }
+@media (min-width: 560px) { .kpis.no-focus:not(#agendaKpis):not(#dateKpis) { grid-template-columns: 2fr 1fr 1fr 1fr; } }
+#view-today .kpis .kpi:not(.kpi-wide) .kpi-label { font-size: 12px; line-height: 1.2; min-height: 2.4em; }
+.cat-swadhyay { --cat: #e0913a; }
+.btn.danger-link { display: block; margin: 14px auto 0; background: none; border: 0; color: var(--bad); font-weight: 650; font-size: 14px; }
