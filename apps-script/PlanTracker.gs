@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.0.0';
+  const VERSION = '2.0.1';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -666,16 +666,19 @@ const PlanTracker = (() => {
     sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
     sh.setFrozenRows(1);
     const lg = "'" + LOG + "'!";
-    const lets = 'LET(dates,' + lg + '$A$2:$A,sts,' + lg + '$H$2:$H,mins,' + lg + '$D$2:$D,cats,' + lg + '$E$2:$E,';
-    const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + lets + body + '))))'; };
+    // No LET here: Sheets refuses LET names bound to open-ended ranges on another tab ("Formula parse error").
+    const D = lg + '$A$2:$A', S = lg + '$H$2:$H', M = lg + '$D$2:$D', C = lg + '$E$2:$E';
+    const map = function (body) { return '=MAP(A2:A,LAMBDA(day,IF(day="","",' + body + ')))'; };
+    const sum = function (crit) { return 'SUMIFS(' + M + ',' + D + ',day' + crit + ')'; };
+    const counted = sum(',' + S + ',"<>Not Counted",' + S + ',"<>"');
     sh.getRange('A2').setFormula('=IFERROR(SORT(UNIQUE(FILTER(' + lg + 'A2:A,' + lg + 'A2:A<>""))),"")');
-    sh.getRange('B2').setFormula(map('cnt,SUMIFS(mins,dates,day,sts,"<>Not Counted",sts,"<>"),IF(cnt=0,"",(SUMIFS(mins,dates,day,sts,"Done")+0.5*SUMIFS(mins,dates,day,sts,"Partly"))/cnt))'));
-    sh.getRange('C2').setFormula(map('ROUND((SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Done")+0.5*SUMIFS(mins,dates,day,cats,"Deep Work",sts,"Partly"))/60,2))'));
-    sh.getRange('D2').setFormula(map('COUNTIFS(dates,day,sts,"<>Not Counted",sts,"<>"))'));
-    sh.getRange('E2').setFormula(map('COUNTIFS(dates,day,sts,"Done"))'));
-    sh.getRange('F2').setFormula(map('COUNTIFS(dates,day,sts,"Partly"))'));
-    sh.getRange('G2').setFormula(map('COUNTIFS(dates,day,sts,"Missed"))'));
-    sh.getRange('H2').setFormula(map('ROUND(SUMIFS(mins,dates,day,sts,"<>Not Counted")/60,2))'));
+    sh.getRange('B2').setFormula(map('IF(' + counted + '=0,"",(' + sum(',' + S + ',"Done"') + '+0.5*' + sum(',' + S + ',"Partly"') + ')/' + counted + ')'));
+    sh.getRange('C2').setFormula(map('ROUND((' + sum(',' + C + ',"Deep Work",' + S + ',"Done"') + '+0.5*' + sum(',' + C + ',"Deep Work",' + S + ',"Partly"') + ')/60,2)'));
+    sh.getRange('D2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"<>Not Counted",' + S + ',"<>")'));
+    sh.getRange('E2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Done")'));
+    sh.getRange('F2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Partly")'));
+    sh.getRange('G2').setFormula(map('COUNTIFS(' + D + ',day,' + S + ',"Missed")'));
+    sh.getRange('H2').setFormula(map('ROUND(' + sum(',' + S + ',"<>Not Counted"') + '/60,2)'));
     sh.getRange('I2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(LET(rowNum,MATCH(day,Days!$A$2:$A,0),(INDEX(Days!$C$2:$C,rowNum)=TRUE)+(INDEX(Days!$E$2:$E,rowNum)=TRUE)+(INDEX(Days!$G$2:$G,rowNum)=TRUE)),""))))');
     sh.getRange('J2').setFormula('=MAP(A2:A,LAMBDA(day,IF(day="","",IFERROR(INDEX(Days!$L$2:$L,MATCH(day,Days!$A$2:$A,0)),""))))');
     sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
