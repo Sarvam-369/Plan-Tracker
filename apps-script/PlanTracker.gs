@@ -221,11 +221,44 @@ const PlanTracker = (() => {
     for (let i = 0; i < ids.length; i++) if (String(ids[i][0]).trim() === String(id)) return i + 2;
     return 0;
   }
+  /** Last row that has a date. getLastRow() is no use here: the Minutes array formula fills the whole column. */
+  function lastDataRow_(sh, C) {
+    const last = sh.getLastRow();
+    if (last < 2) return 1;
+    const d = sh.getRange(2, C.date, last - 1, 1).getDisplayValues();
+    for (let i = d.length - 1; i >= 0; i--) if (String(d[i][0]).trim() !== '') return i + 2;
+    return 1;
+  }
+  /** Moves every block up into one sorted run (date, then start) with no empty rows between. */
+  function compactLog_() {
+    const sh = sheet_(LOG), C = logCols_(sh);
+    const last = sh.getLastRow();
+    if (last < 2) return 'Schedule Log is empty';
+    const width = Math.max.apply(null, LOG_KEYS.map(function (k) { return C[k]; }));
+    const vals = sh.getRange(2, 1, last - 1, width).getValues();
+    const num = function (v) { return v instanceof Date ? v.getTime() : (v === '' ? Infinity : Number(v) || 0); };
+    const keep = vals.filter(function (r) { return r[C.date - 1] !== '' && r[C.date - 1] != null; });
+    keep.sort(function (a, b) {
+      return (num(a[C.date - 1]) - num(b[C.date - 1])) || (num(a[C.start - 1]) - num(b[C.start - 1]));
+    });
+    LOG_KEYS.forEach(function (k) {
+      if (k === 'minutes' || !C[k]) return;
+      const col = C[k];
+      sh.getRange(2, col, last - 1, 1).clearContent();
+      if (keep.length) {
+        const r = sh.getRange(2, col, keep.length, 1);
+        r.setValues(keep.map(function (x) { return [x[col - 1]]; }));
+        if (k === 'date') r.setNumberFormat('yyyy-mm-dd');
+        if (k === 'start' || k === 'end') r.setNumberFormat('HH:mm');
+      }
+    });
+    return 'Schedule Log tidied: ' + keep.length + ' blocks, no gaps';
+  }
   function addBlock_(ymd, fields) {
     const sh = sheet_(LOG), C = logCols_(sh);
     const id = fields.id || newId_();
     if (findRowById_(sh, C, id)) return updateBlock_(id, fields); // a retried add
-    const row = Math.max(sh.getLastRow(), 1) + 1;
+    const row = lastDataRow_(sh, C) + 1;
     const f = Object.assign({}, fields, { date: ymd, id: id });
     writeLogRow_(sh, C, row, f);
     return id;
@@ -284,7 +317,7 @@ const PlanTracker = (() => {
       .sort(function (a, b) { return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; });
     if (!todo.length) return 0;
     const sh = L.sh, C = L.C;
-    const start = Math.max(sh.getLastRow(), 1) + 1;
+    const start = lastDataRow_(sh, C) + 1;
     // Write column by column (the Minutes column must stay empty for its array formula).
     const put = function (k, fn, fmt) {
       if (!C[k]) return;
@@ -524,6 +557,7 @@ const PlanTracker = (() => {
     report.push(migrateLog_());
     report.push(ensureRoutine_());
     report.push(ensureDays_());
+    report.push(compactLog_());
     writeHistoryFormulas_();
     writeViewFormulas_();
     report.push('History and Daily schedule formulas updated');
