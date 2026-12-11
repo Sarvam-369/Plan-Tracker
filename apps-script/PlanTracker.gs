@@ -26,7 +26,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.0.1';
+  const VERSION = '2.1.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -97,7 +97,7 @@ const PlanTracker = (() => {
       if (action === 'switchDay' || action === 'newDay') {
         if (!isYmd(req.date)) throw new Error('Bad date');
         setDate_(req.date);
-        if (req.build !== false) buildDay_(req.date);
+        if (req.build === true) buildDay_(req.date); // new days open empty; "Fill from routine" is a button
         SpreadsheetApp.flush();
         return json_({ ok: true, data: read_() });
       }
@@ -253,6 +253,21 @@ const PlanTracker = (() => {
       }
     });
     return 'Schedule Log tidied: ' + keep.length + ' blocks, no gaps';
+  }
+  /** Removes future days that were copied from Routine and never touched (no Actual, Notes, Reason or Status). */
+  function clearUnusedFutureDays_() {
+    const today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+    const L = logRows_();
+    const used = {};
+    L.rows.forEach(function (r) {
+      if (r.actual || r.notes || r.reason || (r.status && r.status !== 'Not Counted')) used[r.date] = true;
+    });
+    const drop = L.rows.filter(function (r) { return r.date > today && !used[r.date]; })
+      .map(function (r) { return r.row; }).sort(function (a, b) { return b - a; });
+    drop.forEach(function (row) { L.sh.deleteRow(row); });
+    const days = {}; L.rows.forEach(function (r) { if (r.date > today && !used[r.date]) days[r.date] = 1; });
+    if (activeDate_() > today && days[activeDate_()]) setDate_(today);
+    return drop.length ? 'Removed unused future days: ' + Object.keys(days).sort().join(', ') : '';
   }
   function addBlock_(ymd, fields) {
     const sh = sheet_(LOG), C = logCols_(sh);
@@ -562,8 +577,7 @@ const PlanTracker = (() => {
     writeViewFormulas_();
     report.push('History and Daily schedule formulas updated');
     report.push(installTrigger());
-    const cur = activeDate_();
-    buildDay_(cur);
+    report.push(clearUnusedFutureDays_());
     SpreadsheetApp.flush();
     const msg = report.filter(String).join('\n');
     Logger.log(msg);
@@ -652,7 +666,7 @@ const PlanTracker = (() => {
       sh.getRange('H2').setValue('Days: Daily, Weekdays, Weekends, Mon-Sat, or a list like Mon, Wed, Fri');
       sh.getRange('H3').setValue('Start / End: any length, e.g. 08:30 to 11:00. Overnight is fine (23:30 to 06:00).');
       sh.getRange('H4').setValue('Counts: No = shown but not counted in adherence (sleep, meals).');
-      sh.getRange('H5').setValue('Each new day is filled from these rows the first time it is opened, and by a nightly job.');
+      sh.getRange('H5').setValue('New days open empty. Press "Fill from routine" in the app to copy these rows into a day.');
       sh.getRange('H6').setValue('Changing a row here affects future days only.');
       note = 'Routine tab created with a starter week (edit it to match your real routine)';
     }
@@ -767,14 +781,13 @@ const PlanTracker = (() => {
     const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'planTrackerNightly'; });
     if (has) return 'Nightly job already installed';
     ScriptApp.newTrigger('planTrackerNightly').timeBased().everyDays(1).atHour(0).nearMinute(15).inTimezone(TZ).create();
-    return 'Nightly job installed (fills each new day from Routine just after midnight)';
+    return 'Nightly job installed (moves the sheet to the new day just after midnight)';
   }
   function nightly() {
     const lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
       const today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
-      buildDay_(today);
       setDate_(today);
     } finally { lock.releaseLock(); }
   }

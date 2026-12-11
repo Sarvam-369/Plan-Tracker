@@ -7,7 +7,7 @@ Data lives in your Google Sheet; edits in the app sync back to it.
 - **Backend:** a small Google Apps Script web app bound to the sheet (`apps-script/PlanTracker.gs`). Requests carry a shared token.
 - **Offline:** the app shell is cached by a service worker, the last data is kept on the device, and edits made offline are queued and sent when you're back online.
 - **Blocks of any length:** each block has a start and an end (15 minutes or 4 hours). Adherence is weighted by minutes.
-- **Routine:** each new day is filled from the `Routine` tab, so you only log what happened.
+- **Routine:** new days open empty. Press **Fill from routine** to copy your usual week from the `Routine` tab, or add blocks one by one.
 
 ## Sheet tabs (v2)
 
