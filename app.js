@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '2.4.0';
+  const VERSION = '2.5.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme', days: 'pt.days' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -11,13 +11,14 @@
     'Deep Work': 'cat-deep', 'Shallow Work': 'cat-shallow', 'Meetings': 'cat-meet', 'Health & Fitness': 'cat-health',
     'Rest & Sleep': 'cat-rest', 'Personal': 'cat-personal', 'Learning': 'cat-learn', 'Seva': 'cat-meet', 'Family': 'cat-health'
   };
-  const STATUSES = ['Done', 'Partly', 'Missed', 'Moved', 'Not Counted'];
-  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Other'];
+  const STATUSES = ['Done', 'Partly', 'Partially', 'Missed', 'Not Counted'];
+  const REASONS = ['Interrupted', 'Tired', 'Over-planned', 'Family', 'Seva', 'Moved to later', 'Other'];
   const STATUS_LABEL = { 'Not Counted': 'Not counted', Completed: 'Done', Rescheduled: 'Moved', Skipped: 'Missed' };
   // Weights match the sheet's History formula: adherence is weighted by minutes; Not Counted is left out.
-  const STATUS_WEIGHT = { Done: 1, Partly: 0.5, Completed: 1, 'Half Done': 0.5, Halfway: 0.5, Partial: 0.5 };
+  const STATUS_WEIGHT = { Done: 1, Partly: 0.5, Partially: 0.25, Completed: 1, 'Half Done': 0.5, Halfway: 0.5, Partial: 0.5 };
   const NOT_COUNTED = 'Not Counted';
-  const NEEDS_REASON = ['Partly', 'Missed', 'Moved'];
+  const NEEDS_REASON = ['Partly', 'Partially', 'Missed', 'Moved'];
+  const LINE_POS = { Missed: 0, Partially: 25, Partly: 50, Done: 100 }; // where each status sits on the status line
   const STATUS_CLASS = (st) => 'st-' + String(st).replace(/\s/g, '');
   // Dropdown values come from the sheet (so edits there show up here); these are fallbacks.
   const opt = (key, fallback) => {
@@ -139,7 +140,7 @@
     if (!b.status) return '';
     if (b.status === NOT_COUNTED) return 'Not Counted';
     if (b.status === 'Done' || b.status === 'Completed') return 'On Track';
-    if (b.status === 'Partly' || b.status === 'Moved') return 'Needs Focus';
+    if (b.status === 'Partly' || b.status === 'Partially' || b.status === 'Moved') return 'Needs Focus';
     return 'Off Track';
   }
   // Minutes-weighted, like the sheet: (done + ½ partly) / minutes of logged, counted blocks.
@@ -430,6 +431,7 @@
           <span class="block-cat">${esc(b.category || 'Uncategorised')} · ${esc(fmtDur(blockMin(b)))}${pendingFor(b.id) ? '<span class="pending-dot" title="Not synced yet"></span>' : ''}</span>
           <div class="block-plan">${esc(b.planned || '—')}</div>
           ${b.actual && b.actual !== b.planned ? `<div class="block-actual">Did: ${esc(b.actual)}</div>` : ''}
+          ${b.actualStart && b.actualEnd && (b.actualStart !== b.start || b.actualEnd !== b.end) ? `<div class="block-actual">Actual time: ${esc(b.actualStart)} – ${esc(b.actualEnd)}</div>` : ''}
           ${b.reason ? `<div class="block-actual">Why: ${esc(b.reason)}</div>` : ''}
         </span>
         <span class="block-side">${pill}</span>
@@ -470,7 +472,7 @@
     $('#catStats').innerHTML = (rows || '<p class="muted small">No blocks yet.</p>') + `<div class="stat-row"><span class="name">Total</span><span></span><span class="val"><b>${fmtHrs(td)}/${fmtHrs(tp)}h</b></span></div>
       <div class="legend"><span><i></i>Done</span><span><i class="light"></i>Planned</span></div>`;
 
-    const colors = { Done: 'var(--ok)', Partly: 'var(--half)', Missed: 'var(--bad)', Moved: 'var(--move)', 'Not Counted': 'var(--muted)' };
+    const colors = { Done: 'var(--ok)', Partly: 'var(--half)', Partially: 'var(--quarter)', Missed: 'var(--bad)', Moved: 'var(--move)', 'Not Counted': 'var(--muted)' };
     const sts = blockStatuses().slice();
     d.blocks.forEach((b) => { if (b.status && !sts.includes(b.status)) sts.push(b.status); });
     const hrsOf = (s) => d.blocks.filter((b) => b.status === s).reduce((a, b) => a + blockMin(b), 0);
@@ -656,14 +658,15 @@
     state.editing = id || 'new';
     const f = $('#blockForm');
     $('#blockCatBox').innerHTML = catBoxHTML('block', b.category || '');
-    $('#statusSeg').innerHTML = blockStatuses().map((st) => '<button type="button" data-v="' + esc(st) + '">' + esc(STATUS_LABEL[st] || st) + '</button>').join('');
     $('#reasonSeg').innerHTML = reasons().map((r) => '<button type="button" data-v="' + esc(r) + '">' + esc(r) + '</button>').join('');
     f.elements.start.value = b.start || '';
     f.elements.end.value = b.end || '';
+    f.elements.actualStart.value = b.actualStart || '';
+    f.elements.actualEnd.value = b.actualEnd || '';
     f.elements.planned.value = b.planned || '';
     f.elements.actual.value = b.actual || '';
     f.elements.notes.value = b.notes || '';
-    setSeg('#statusSeg', b.status || '');
+    setStatusUI(b.status || '');
     setSeg('#reasonSeg', b.reason || '');
     $('#blockDelete').hidden = !id;
     updateEditorTime();
@@ -677,12 +680,43 @@
     const m = durMin(st, en);
     $('#sheetTitle').textContent = state.editing === 'new' ? 'New block' : (st && en ? st + ' – ' + en : 'Block');
     $('#durLabel').textContent = st && en ? fmtDur(m) + (toMin(en) < toMin(st) ? ' (ends next day)' : '') : '';
-    $$('#lenChips button').forEach((x) => x.classList.toggle('on', Number(x.dataset.m) === m));
   }
   function updateReasonVisibility() {
-    const st = segValue('#statusSeg');
+    const st = editorStatus;
     $('#reasonField').hidden = !NEEDS_REASON.includes(st);
     $('#actualLabel').firstChild.textContent = NEEDS_REASON.includes(st) ? 'What did you actually do?' : 'Actual (only if different from plan)';
+  }
+  // Status: a line from Missed (0%) to Done (100%), plus a "Not counted" switch that hides the line.
+  let editorStatus = '';
+  function setStatusUI(st) {
+    editorStatus = st || '';
+    const nc = editorStatus === NOT_COUNTED;
+    $('#ncToggle').checked = nc;
+    $('#statusLine').hidden = nc;
+    $$('#statusLine button').forEach((x) => x.classList.toggle('on', x.dataset.v === editorStatus));
+    const pos = LINE_POS[editorStatus];
+    $('#slFill').style.width = (pos == null ? 0 : pos) + '%';
+    $('#statusLine').classList.toggle('empty', pos == null);
+    $('#statusLabel').textContent = nc ? '' : pos != null ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) + ' (' + Math.round((STATUS_WEIGHT[editorStatus] || 0) * 100) + '%)' : editorStatus ? '· ' + (STATUS_LABEL[editorStatus] || editorStatus) : '· not logged yet';
+    $('#statusLine').setAttribute('aria-valuetext', editorStatus || 'not logged');
+    updateReasonVisibility();
+  }
+  function statusAtX(clientX) {
+    const r = $('#statusLine .sl-track').getBoundingClientRect();
+    const pct = Math.min(100, Math.max(0, (clientX - r.left) / r.width * 100));
+    let best = 'Missed', bd = 1e9;
+    Object.entries(LINE_POS).forEach(([k, v]) => { const dd = Math.abs(v - pct); if (dd < bd) { bd = dd; best = k; } });
+    return best;
+  }
+  /** "930" -> "09:30", "9" -> "09:00", "9.30 pm" -> "21:30". Returns '' if it isn't a time. */
+  function normTime(v) {
+    const m = /^\s*(\d{1,2})(?:[:.\s]?(\d{2}))?\s*([ap]m?)?\s*$/i.exec(String(v || ''));
+    if (!m) return '';
+    let h = +m[1]; const mi = m[2] ? +m[2] : 0; const ap = (m[3] || '').toLowerCase();
+    if (ap.startsWith('p') && h < 12) h += 12;
+    if (ap.startsWith('a') && h === 12) h = 0;
+    if (h > 24 || mi > 59) return '';
+    return String(h % 24).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
   }
   function closeEditor() {
     state.editing = null;
@@ -767,18 +801,44 @@
     });
 
     // Editor
-    $('#statusSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { setSeg('#statusSeg', b.classList.contains('on') ? '' : b.dataset.v); updateReasonVisibility(); } });
     $('#reasonSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSeg('#reasonSeg', b.classList.contains('on') ? '' : b.dataset.v); });
-    $('#lenChips').innerHTML = [15, 30, 45, 60, 90, 120, 180].map((m) => '<button type="button" data-m="' + m + '">' + (m < 60 ? m + 'm' : (m / 60) + 'h') + '</button>').join('');
-    $('#lenChips').addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      const f = $('#blockForm'), st = toMin(f.elements.start.value);
-      if (st == null) return;
-      f.elements.end.value = fromMin(st + Number(b.dataset.m)); updateEditorTime();
+    // Status line: tap a point or slide along it
+    const line = $('#statusLine');
+    let dragging = false;
+    line.addEventListener('pointerdown', (e) => {
+      dragging = true; line.setPointerCapture(e.pointerId);
+      const st = statusAtX(e.clientX);
+      line.dataset.down = st === editorStatus ? 'same' : '';
+      setStatusUI(st);
     });
-    ['start', 'end'].forEach((k) => $('#blockForm').elements[k].addEventListener('input', updateEditorTime));
+    line.addEventListener('pointermove', (e) => { if (dragging) { const st = statusAtX(e.clientX); if (st !== editorStatus) { line.dataset.down = ''; setStatusUI(st); } } });
+    line.addEventListener('pointerup', () => { dragging = false; });
+    line.addEventListener('click', (e) => e.preventDefault());
+    line.addEventListener('keydown', (e) => {
+      const order = ['Missed', 'Partially', 'Partly', 'Done'];
+      const i = order.indexOf(editorStatus);
+      if (e.key === 'ArrowRight') { e.preventDefault(); setStatusUI(order[Math.min(order.length - 1, i + 1)]); }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); setStatusUI(order[Math.max(0, i < 0 ? 0 : i - 1)]); }
+    });
+    $('#ncToggle').addEventListener('change', (e) => setStatusUI(e.target.checked ? NOT_COUNTED : ''));
+    // Times: type digits, the colon is added for you ("0930" -> "09:30")
+    ['start', 'end', 'actualStart', 'actualEnd'].forEach((k) => {
+      const el = $('#blockForm').elements[k];
+      el.addEventListener('input', () => {
+        if (/^[\d:]*$/.test(el.value)) {
+          const dgt = el.value.replace(/\D/g, '').slice(0, 4);
+          el.value = dgt.length >= 3 ? dgt.slice(0, dgt.length - 2) + ':' + dgt.slice(-2) : dgt;
+        }
+        updateEditorTime();
+      });
+      el.addEventListener('blur', () => { const t = normTime(el.value); if (t) el.value = t; updateEditorTime(); });
+      el.addEventListener('focus', () => el.select());
+    });
+    $('#samePlanTime').addEventListener('click', () => {
+      const f = $('#blockForm'); f.elements.actualStart.value = f.elements.start.value; f.elements.actualEnd.value = f.elements.end.value;
+    });
     $('#copyPlanBtn').addEventListener('click', () => {
-      const f = $('#blockForm'); f.elements.actual.value = ''; setSeg('#statusSeg', 'Done'); setSeg('#reasonSeg', ''); updateReasonVisibility();
+      const f = $('#blockForm'); f.elements.actual.value = ''; setSeg('#reasonSeg', ''); setStatusUI('Done');
     });
     $('#blockDelete').addEventListener('click', () => {
       const id = state.editing; if (!id || id === 'new') return;
@@ -789,12 +849,16 @@
       e.preventDefault();
       const id = state.editing; if (id == null) return;
       const f = e.target;
-      const start = f.elements.start.value, end = f.elements.end.value;
-      if (!start || !end) { toast('Set a start and end time'); return; }
+      const start = normTime(f.elements.start.value), end = normTime(f.elements.end.value);
+      if (!start || !end) { toast('Type the planned start and end, like 09:00'); return; }
       if (start === end) { toast('End must be after start'); return; }
-      const status = segValue('#statusSeg');
+      const aS = f.elements.actualStart.value.trim() ? normTime(f.elements.actualStart.value) : '';
+      const aE = f.elements.actualEnd.value.trim() ? normTime(f.elements.actualEnd.value) : '';
+      if ((f.elements.actualStart.value.trim() && !aS) || (f.elements.actualEnd.value.trim() && !aE)) { toast('Actual time should look like 09:15'); return; }
+      if (!!aS !== !!aE) { toast('Give both actual start and end, or leave both empty'); return; }
+      const status = editorStatus;
       const next = {
-        start, end, category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
+        start, end, actualStart: aS, actualEnd: aE, category: f.elements.category.value, planned: f.elements.planned.value.trim(), actual: f.elements.actual.value.trim(),
         status, reason: NEEDS_REASON.includes(status) ? segValue('#reasonSeg') : '', notes: f.elements.notes.value.trim(),
       };
       if (!next.planned) { toast('Give the block a planned task'); return; }
@@ -1214,37 +1278,51 @@
     const items = scope === 'block' ? (state.data.blocks || []) : (listItems(scope) || []);
     return items.filter((x) => x.category === value).length;
   }
+  // Category: one scrollable row of chips. Tap to choose, "+" to add, "Edit" to delete.
   function catBoxHTML(scope, selected) {
     const cats = catList(scope).slice();
     if (selected && !cats.includes(selected)) cats.push(selected);
     return '<div class="field catbox" data-scope="' + scope + '">' +
-      '<div class="cat-head"><span class="field-label">Category</span><button type="button" class="linkbtn" data-cat-add>+ Custom</button></div>' +
-      '<div class="cat-add" hidden><input type="text" maxlength="40" placeholder="New category name" aria-label="New category name"><button type="button" class="btn primary sm" data-cat-save>Add</button></div>' +
-      '<select name="category">' + (selected ? '' : '<option value="" disabled hidden selected>Choose a category</option>') + cats.map((c) => '<option ' + (c === selected ? 'selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
-      '<div class="catchips">' + catList(scope).map((c) => '<span class="catchip">' + esc(c) +
-        '<button type="button" data-cat-del="' + esc(c) + '" aria-label="Delete ' + esc(c) + '">×</button></span>').join('') + '</div></div>';
+      '<div class="cat-head"><span class="field-label">Category</span><button type="button" class="linkbtn" data-cat-edit>Edit</button></div>' +
+      '<input type="hidden" name="category" value="' + esc(selected || '') + '">' +
+      '<div class="catrow">' + cats.map((c) => '<button type="button" class="cchip' + (c === selected ? ' on' : '') + '" data-cat="' + esc(c) + '">' + esc(c) +
+        '<span class="cdel" data-cat-del="' + esc(c) + '" aria-label="Delete ' + esc(c) + '">×</span></button>').join('') +
+      '<button type="button" class="cchip add" data-cat-add aria-label="New category">+</button></div>' +
+      '<div class="cat-add" hidden><input type="text" maxlength="40" placeholder="New category name" aria-label="New category name"><button type="button" class="btn primary sm" data-cat-save>Add</button></div></div>';
   }
   function refreshCatBox(box, selected) {
+    const editing = box.classList.contains('editing');
     const tmp = document.createElement('div'); tmp.innerHTML = catBoxHTML(box.dataset.scope, selected);
-    box.replaceWith(tmp.firstChild);
+    const nb = tmp.firstChild; nb.classList.toggle('editing', editing);
+    box.replaceWith(nb);
   }
   function bindCategories() {
     document.addEventListener('click', (e) => {
       const box = e.target.closest('.catbox'); if (!box) return;
-      const scope = box.dataset.scope, sel = $('select[name=category]', box);
+      const scope = box.dataset.scope, hidden = $('input[name=category]', box);
+      if (e.target.closest('[data-cat-edit]')) {
+        const on = box.classList.toggle('editing');
+        e.target.closest('[data-cat-edit]').textContent = on ? 'Done' : 'Edit'; return;
+      }
       if (e.target.closest('[data-cat-add]')) {
         const row = $('.cat-add', box); row.hidden = !row.hidden; if (!row.hidden) $('input', row).focus(); return;
       }
       if (e.target.closest('[data-cat-save]')) return addCat(box);
       const del = e.target.closest('[data-cat-del]');
-      if (del) {
+      if (del && box.classList.contains('editing')) {
         const v = del.dataset.catDel, used = catUsage(scope, v);
         if (catList(scope).length <= 1) return toast('Keep at least one category');
         if (used) return toast('"' + v + '" is used by ' + used + (used === 1 ? ' item' : ' items') + '. Change those first.');
         if (!confirm('Delete category "' + v + '"? It is removed from the sheet\'s list too.')) return;
-        const keep = sel.value === v ? '' : sel.value;
+        const keep = hidden.value === v ? '' : hidden.value;
         queue({ type: 'category', scope, op: 'remove', value: v });
-        refreshCatBox(box, keep); toast('Category deleted');
+        refreshCatBox(box, keep); toast('Category deleted'); return;
+      }
+      const chip = e.target.closest('[data-cat]');
+      if (chip && !box.classList.contains('editing')) {
+        const v = hidden.value === chip.dataset.cat ? '' : chip.dataset.cat;
+        hidden.value = v;
+        $$('.cchip[data-cat]', box).forEach((x) => x.classList.toggle('on', x.dataset.cat === v));
       }
     });
     document.addEventListener('keydown', (e) => {

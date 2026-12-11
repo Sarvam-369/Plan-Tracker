@@ -19,7 +19,7 @@ Data lives in your Google Sheet; edits in the app sync back to it.
 | `History` | Per-day summary (formulas): adherence by minutes, deep work hours, counts, top 3 done, energy |
 | `Daily schedule` | Read-only view of the Active Date (`C3`), built with formulas from the tabs above |
 
-Statuses: **Done** (1), **Partly** (½), **Missed** (0), **Moved** (0), **Not Counted** (left out).
+Statuses: **Done** (1), **Partly** (½), **Partially** (¼), **Missed** (0), **Not Counted** (left out). A block moved to later is Missed with the reason "Moved to later". Schedule Log also has **Actual Start** and **Actual End** columns (optional).
 Leave Actual empty when you did what was planned.
 
 ## Setup / upgrade from v1
