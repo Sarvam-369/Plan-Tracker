@@ -1,7 +1,7 @@
 /* Plan Tracker PWA – view and edit the "Daily schedule" Google Sheet. */
 (() => {
   'use strict';
-  const VERSION = '2.2.0';
+  const VERSION = '2.3.0';
   const LS = { config: 'pt.config', data: 'pt.data', pending: 'pt.pending', theme: 'pt.theme', days: 'pt.days' };
   const THEMES = [
     ['blue', 'Blue', '#5b8def', '#86a9f5'], ['sunset', 'Sunset', '#c2410c', '#fb923c'], ['rose', 'Rose', '#be185d', '#f472b6'],
@@ -701,6 +701,19 @@
     const picker = document.createElement('input');
     picker.type = 'date'; picker.style.cssText = 'position:fixed;opacity:0;pointer-events:none;top:0;left:0';
     document.body.appendChild(picker);
+    // Previous / next day arrows (several quick taps jump several days, then load once)
+    let stepTarget = null, stepTimer = null;
+    const stepDay = (delta) => {
+      const base = stepTarget || state.data?.date || todayYmd();
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(base); if (!m) return;
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + delta));
+      stepTarget = d.toISOString().slice(0, 10);
+      $('#dateLabel').textContent = fmtDate(stepTarget);
+      clearTimeout(stepTimer);
+      stepTimer = setTimeout(() => { const t = stepTarget; stepTarget = null; openDay(t); }, 350);
+    };
+    $('#prevDayBtn').addEventListener('click', () => stepDay(-1));
+    $('#nextDayBtn').addEventListener('click', () => stepDay(1));
     $('#prevDayHint').addEventListener('click', () => {
       picker.value = state.data?.date || todayYmd();
       if (picker.showPicker) picker.showPicker(); else picker.click();

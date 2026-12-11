@@ -380,3 +380,12 @@ body.selecting .item.selected::after { content: "✓"; position: absolute; top: 
 .status-seg button[data-v=Moved].on { background: var(--move); border-color: var(--move); }
 .status-seg button[data-v="Not Counted"].on { background: var(--muted); border-color: var(--muted); }
 .empty-day p { margin: 0 0 8px; }
+
+/* v2.3: previous / next day arrows */
+.date-nav { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.date-nav h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.day-arrow {
+  flex: none; width: 34px; height: 34px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--brand); display: grid; place-items: center; cursor: pointer;
+}
+.day-arrow:active { background: var(--brand-soft); }
