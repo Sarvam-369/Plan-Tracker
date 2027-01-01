@@ -31,3 +31,12 @@ test('sentences in English, Gujarati and Hindi', () => {
   r = p('refund 400 for shirt'); A.equal(r.type, 'Refund'); A.ok(!r.from);
 });
 test('CSV cells cannot run as formulas', () => A.doesNotMatch(C.csvCell('=HYPERLINK("x")'), /^"?=/));
+test('older payment methods land under the right "Paid by"', () => {
+  for (const [m, t, g] of [['UPI', 'Cash', 'UPI'], ['UPI', 'Credit card', 'Card'], ['Debit card', 'Savings', 'Card'], ['NEFT', 'Savings', 'Online'], ['Auto debit', 'Current', 'Online'], ['', 'Cash', 'Cash'], ['', 'Savings', 'UPI'], ['Wallet', 'Wallet', 'UPI'], ['', 'Loan', 'Online']]) A.equal(C.payGroup(m, t), g, m + '/' + t);
+});
+test('a message names the account by its last digits', () => {
+  const p = (s) => C.parseText(s, { today: '2027-01-10', accounts: [{ name: 'HDFC', type: 'Savings' }, { name: 'SBI', type: 'Savings', last4: '1234', debit4: '0078' }, { name: 'ICICI', type: 'Credit card', last4: '9045' }], categories: D.categories });
+  let r = p('Rs 500 debited from A/c XX1234 for UPI to shop'); A.deepEqual([r.from, r.method, r.amount], ['SBI', 'UPI', 50000]);
+  r = p('Rs 99 spent on card ending 9045'); A.deepEqual([r.from, r.method], ['ICICI', 'Credit card']);
+  r = p('Rs 1234 for groceries by upi'); A.deepEqual([r.from, r.amount], ['HDFC', 123400]);
+});

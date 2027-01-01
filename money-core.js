@@ -5,8 +5,24 @@
   const ACCOUNT_TYPES = ['Savings', 'Current', 'Cash', 'Wallet', 'Credit card', 'Fixed deposit', 'Recurring deposit', 'Investment', 'Loan', 'Lent or borrowed'];
   const LIQUID = ['Savings', 'Current', 'Cash', 'Wallet'];
   const OWED = ['Credit card', 'Loan'];
-  const METHODS = ['UPI', 'Cash', 'Debit card', 'Credit card', 'Net banking', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Wallet', 'Auto debit'];
+  const METHODS = ['UPI', 'Online', 'Cash', 'Debit card', 'Credit card', 'Net banking', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Wallet', 'Auto debit'];
   const methodFor = (type) => ({ Cash: 'Cash', Wallet: 'Wallet', 'Credit card': 'Credit card' }[type] || 'UPI');
+
+  const PAY = ['UPI', 'Online', 'Card', 'Cash'];
+  /** Which "Paid by" choice an entry belongs to. Older entries may hold other methods, such as NEFT. */
+  function payGroup(method, type) {
+    if (type === 'Credit card' || /card/i.test(method || '')) return 'Card';
+    if (method === 'UPI' || method === 'Cash') return method;
+    if (type === 'Cash') return 'Cash';
+    if (method && method !== 'Wallet') return 'Online';
+    return type && !['Savings', 'Current', 'Wallet'].includes(type) ? 'Online' : 'UPI';
+  }
+  /** What can be chosen under each "Paid by": [{ name, method }]. A bank account under Card means its debit card. */
+  function payFrom(pay, accounts) {
+    const of = (...t) => accounts.filter((a) => t.includes(a.type));
+    if (pay === 'Card') return of('Credit card').map((a) => ({ name: a.name, method: 'Credit card' })).concat(of('Savings', 'Current').map((a) => ({ name: a.name, method: 'Debit card' })));
+    return (pay === 'Cash' ? of('Cash') : of('Savings', 'Current', 'Wallet')).map((a) => ({ name: a.name, method: pay }));
+  }
 
   // id, name, kind, icon, essential, subcategories
   const DEFAULT_CATEGORIES = [
@@ -150,6 +166,9 @@
     }
     const acc = live(accounts).filter((a) => !a.archived);
     const named = acc.map((a) => ({ a, at: Math.min(...[a.name.toLowerCase(), a.name.toLowerCase().split(' ')[0]].map((n) => { const i = n.length > 2 && !/^(the|my|bank|cash|card|credit|debit)$/.test(n) ? l.indexOf(n) : -1; return i < 0 ? 1e9 : i; })) })).filter((x) => x.at < 1e9).sort((x, y) => x.at - y.at).map((x) => x.a);
+    // Bank messages name the account by its last digits: "A/c XX1234", "card ending 5678".
+    const ends = (d) => !!d && new RegExp('(?:[x*•]|ending(?: with| in)?|a/c(?: no\\.?)?|card(?: no\\.?)?)\\s*' + d + '(?!\\d)').test(l);
+    const byDigits = acc.find((a) => ends(a.last4) || ends(a.debit4)); if (byDigits) { const i = named.indexOf(byDigits); if (i >= 0) named.splice(i, 1); named.unshift(byDigits); }
     const byType = (...t) => acc.find((a) => t.includes(a.type));
     const cat = (id, kind) => { const c = live(categories).find((x) => x.id === 'c-' + id && !x.archived) || live(categories).find((x) => x.kind === kind && !x.archived && /misc|other/i.test(x.name)); return c && c.name; };
     const incoming = /received|credited|salary|\bgot\b|મળ્ય|પગાર|આવ્ય|मिल[ेाी]|वेतन|सैलरी/.test(l) && !/credited to (?!your|a\/c|ac|my)/.test(l);
@@ -178,10 +197,14 @@
     else if (direct) { out.category = direct.c.name; out.sub = direct.sub || ''; out.title = direct.sub || direct.c.name; } else { out.category = cat('misc', 'Expense'); out.title = ''; }
     const c = own.find((x) => x.name === out.category);
     if (out.sub && c && !String(c.subs || '').split(',').map((s) => s.trim()).includes(out.sub)) out.sub = '';
-    const acct = named[0] || (/\bcash\b|રોકડ|नकद/.test(l) ? byType('Cash') : /credit card|ક્રેડિટ|क्रेडिट/.test(l) ? byType('Credit card') : null) || byType('Savings', 'Current') || acc[0];
-    if (acct) { out[out.type === 'Refund' ? 'to' : 'from'] = acct.name; out.method = /\bupi\b|યુપીઆઈ|यूपीआई/.test(l) ? 'UPI' : /debit card/.test(l) ? 'Debit card' : methodFor(acct.type); }
+    const cash = /\bcash\b|રોકડ|नकद/.test(l), credit = /credit card|ક્રેડિટ|क्रेडिट/.test(l), debit = /debit card|ડેબિટ|डेबिट/.test(l) || (!!byDigits && ends(byDigits.debit4)), card = credit || debit || /\bcard\b|કાર્ડ|कार्ड/.test(l);
+    const acct = named[0] || (cash ? byType('Cash') : credit || (card && !debit) ? byType('Credit card') : null) || byType('Savings', 'Current') || acc[0];
+    if (acct) {
+      out[out.type === 'Refund' ? 'to' : 'from'] = acct.name;
+      out.method = /\bupi\b|યુપીઆઈ|यूपीआई/.test(l) ? 'UPI' : credit ? 'Credit card' : card ? (acct.type === 'Credit card' ? 'Credit card' : 'Debit card') : /\bonline\b|net ?banking|\bneft\b|\bimps\b|\brtgs\b|ઓનલાઇન|ઓનલાઈન|ऑनलाइन/.test(l) ? 'Online' : methodFor(acct.type);
+    }
     return out;
   }
   const csvCell = (v) => { let s = String(v == null ? '' : v); if (/^[=+@\t]|^-(?!\d)/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  return { TYPES, ACCOUNT_TYPES, LIQUID, OWED, METHODS, methodFor, defaults, toPaise, format, plain, ymd, addDays, daysBetween, addMonths, period, periodOf, fyOf, live, spent, balances, orphans, summary, budgetFor, safeToSpend, netWorth, parseText, csvCell };
+  return { TYPES, ACCOUNT_TYPES, LIQUID, OWED, METHODS, PAY, payGroup, payFrom, methodFor, defaults, toPaise, format, plain, ymd, addDays, daysBetween, addMonths, period, periodOf, fyOf, live, spent, balances, orphans, summary, budgetFor, safeToSpend, netWorth, parseText, csvCell };
 });

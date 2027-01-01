@@ -1,6 +1,6 @@
 /* Offline support: cache the app shell; never cache calls to the sheet. */
-const CACHE = 'plan-tracker-v3.0.0';
-const SHELL = ['./', 'index.html', 'styles.css?v=3.0.0', 'app.js?v=3.0.0', 'money-core.js?v=3.0.0', 'money.js?v=3.0.0', 'money.css?v=3.0.0', 'manifest.webmanifest',
+const CACHE = 'plan-tracker-v3.1.0';
+const SHELL = ['./', 'index.html', 'styles.css?v=3.1.0', 'app.js?v=3.1.0', 'money-core.js?v=3.1.0', 'money.js?v=3.1.0', 'money.css?v=3.1.0', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
