@@ -1,7 +1,7 @@
 {
   "name": "Plan Tracker",
   "short_name": "Plan Tracker",
-  "description": "24-hour plan vs. actual schedule and focus tracker, synced with Google Sheets.",
+  "description": "Plan vs. actual schedule and expense tracker, synced with your Google Sheet.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -12,5 +12,9 @@
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+  ],
+  "shortcuts": [
+    { "name": "Add expense", "url": "./?add=expense", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "share_target": { "action": "./", "method": "GET", "params": { "title": "title", "text": "text" } }
 }

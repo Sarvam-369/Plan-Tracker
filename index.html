@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.6.0">
+  <link rel="stylesheet" href="styles.css?v=3.0.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { const t = JSON.parse(localStorage.getItem('pt.theme')) || {}; const r = document.documentElement;
@@ -23,12 +23,14 @@
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.id = 'fontCss';
       l.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(fam) + ':wght@400;500;600;700&display=swap';
       document.head.appendChild(l);
+      if (localStorage.getItem('pt.side') === '"money"') { r.classList.add('open-money'); setTimeout(function () { r.classList.remove('open-money'); }, 3000); } // avoid a flash of the Plan side
       r.style.setProperty('--font', '"' + fam + '", system-ui, sans-serif');
     } catch (e) {}
   </script>
 </head>
 <body>
   <header class="topbar">
+    <div class="side-switch" role="group" aria-label="Plan or Money"><button type="button" data-side="plan" aria-pressed="true">Plan</button><button type="button" data-side="money" aria-pressed="false">Money</button></div>
     <div class="topbar-row">
       <button class="icon-btn" id="prevDayHint" aria-label="Change date" title="Change date">
         <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z"/></svg>
@@ -297,6 +299,10 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=2.6.0"></script>
+  <!-- Money side (Expense Tracker): drawn by money.js inside its own shadow root -->
+  <div id="money" hidden></div>
+  <script src="app.js?v=3.0.0"></script>
+  <script src="money-core.js?v=3.0.0"></script>
+  <script src="money.js?v=3.0.0"></script>
 </body>
 </html>
