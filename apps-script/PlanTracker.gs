@@ -1,7 +1,7 @@
 /**
  * Plan Tracker v2 – sync backend for the PWA. Lives in its own file (PlanTracker.gs)
  * next to any other code in the project. It adds these global names: PlanTracker,
- * doPost, setupPlanTracker and planTrackerNightly. The app talks to it with POST only,
+ * PlanMoney, doPost, setupPlanTracker, setupMoney and planTrackerNightly. The app talks to it with POST only,
  * so your own doGet (for example an HTML page) keeps working untouched.
  *
  * Data lives in tabs:
@@ -11,6 +11,8 @@
  *   Days          one row per day: top 3 priorities and the end-of-day reflection
  *   History       per-day summary (formulas)
  *   Daily schedule  a read-only view of the Active Date (formulas)
+ *
+ *   Money ...     the Expense Tracker's own tabs (created by the app's first sync, or by setupMoney)
  *
  * Setup / upgrade from v1:
  *  1. Sheet > Extensions > Apps Script > open PlanTracker.gs, replace it with this file
@@ -26,7 +28,7 @@
  */
 const PlanTracker = (() => {
   const TOKEN = 'CHANGE-ME';
-  const VERSION = '2.6.0';
+  const VERSION = '3.0.0';
   const TZ = 'Asia/Calcutta';
 
   const VIEW = 'Daily schedule', LOG = 'Schedule Log', ROUTINE = 'Routine', DAYS = 'Days', HIST = 'History';
@@ -88,10 +90,11 @@ const PlanTracker = (() => {
   function handle_(req) {
     if (TOKEN === 'CHANGE-ME' || req.token !== TOKEN) return json_({ ok: false, error: 'Unauthorized' });
     const action = req.action || 'get';
-    const readOnly = action === 'get' || action === 'days' || action === 'history';
+    const readOnly = action === 'get' || action === 'days' || action === 'history' || action === 'moneyGet';
     const lock = LockService.getScriptLock();
     if (!readOnly) lock.waitLock(20000); // reads never wait behind a write
     try {
+      if (String(action).indexOf('money') === 0) return json_(PlanMoney.handle(action, req)); // the Money side (end of this file)
       if (!ss_().getSheetByName(DAYS) || !isNewLog_()) throw new Error('Run setupPlanTracker once in the Apps Script editor, then redeploy');
       if (action === 'get') return json_({ ok: true, data: read_(req.date) });
       if (action === 'days') return json_({ ok: true, days: daysRange_(req.from, req.to) });
@@ -963,6 +966,245 @@ const PlanTracker = (() => {
   return { handlePost: handlePost, isApiRequest: isApiRequest, setup: setup, nightly: nightly, installTrigger: installTrigger,
     _test: { handle: handle_, dayMatches: dayMatches_, hhmm: hhmm_, minutesBetween: minutesBetween_, buildDay: buildDay_, read: read_ } };
 })();
+
+/**
+ * Money side (Expense Tracker). Each tab is a list of records with an ID.
+ * The app sends whole records; a record is replaced only by a newer one, so sending twice is harmless.
+ * Amounts are rupees in the sheet and whole paise (integers) in the app.
+ * Reached only through PlanTracker.handlePost, after the token check.
+ */
+const PlanMoney = (() => {
+  const TECH = [['updated', 'Updated', 'n'], ['deleted', 'Deleted', 'b'], ['id', 'ID', 't'], ['rev', 'Rev', 'n']];
+  const TABLES = {
+    accounts: { sheet: 'Money Accounts', need: 'name', cols: [['name', 'Name', 't', 170], ['type', 'Type', 't', 120], ['opening', 'Opening Balance', 'm', 130], ['limit', 'Credit Limit', 'm'], ['billDay', 'Bill Day', 'n'], ['dueDay', 'Due Day', 'n'], ['archived', 'Archived', 'b'], ['order', 'Order', 'n'], ['notes', 'Notes', 't', 200]].concat(TECH) },
+    categories: { sheet: 'Money Categories', need: 'name', cols: [['name', 'Name', 't', 160], ['kind', 'Kind', 't'], ['subs', 'Subcategories', 't', 320], ['essential', 'Essential', 'b'], ['icon', 'Icon', 't'], ['archived', 'Archived', 'b'], ['order', 'Order', 'n']].concat(TECH) },
+    log: { sheet: 'Money Log', need: 'amount', cols: [['date', 'Date', 'd'], ['time', 'Time', 't', 60], ['type', 'Type', 't'], ['amount', 'Amount', 'm', 110], ['from', 'From', 't', 150], ['to', 'To', 't', 150], ['category', 'Category', 't', 130], ['sub', 'Subcategory', 't', 120], ['title', 'Title', 't', 200], ['method', 'Method', 't'], ['merchant', 'Merchant', 't', 130], ['tags', 'Tags', 't'], ['essential', 'Essential', 'b'], ['who', 'For', 't'], ['reimburse', 'Reimbursable', 'b'], ['notes', 'Notes', 't', 200], ['group', 'Split ID', 't']].concat(TECH) },
+    budgets: { sheet: 'Money Budgets', need: 'month', cols: [['month', 'Month', 't'], ['category', 'Category', 't', 160], ['planned', 'Planned', 'm', 110]].concat(TECH) },
+    settings: { sheet: 'Money Settings', need: 'id', cols: [['value', 'Value', 't', 200]].concat(TECH) },
+  };
+  const ORDER = ['accounts', 'categories', 'log', 'budgets', 'settings']; // renames are applied before entries that use the new names
+  const SUMMARY = 'Money Summary';
+  const TYPES = ['Expense', 'Income', 'Transfer', 'Refund', 'Adjustment'];
+  const ACCOUNT_TYPES = ['Savings', 'Current', 'Cash', 'Wallet', 'Credit card', 'Fixed deposit', 'Recurring deposit', 'Investment', 'Loan', 'Lent or borrowed'];
+  const FORMAT = { t: '@', m: '#,##0.00', n: '0', b: '@', d: 'dd/mm/yyyy' };
+  const MAX_OPS = 500;
+
+  const ss_ = () => SpreadsheetApp.getActive();
+  const tz_ = () => ss_().getSpreadsheetTimeZone();
+  const heads_ = (sh) => sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getDisplayValues()[0].map((h) => String(h).trim().toLowerCase());
+  const letter_ = (n) => { let s = ''; while (n > 0) { s = String.fromCharCode(65 + (n - 1) % 26) + s; n = Math.floor((n - 1) / 26); } return s; };
+
+  function ready_() { return ORDER.every((k) => ss_().getSheetByName(TABLES[k].sheet)) && !!ss_().getSheetByName(SUMMARY); }
+
+  /** Creates any missing Money tab or column. Existing tabs keep their rows, order and extra columns. */
+  function setup() {
+    const made = [];
+    ORDER.forEach((k) => {
+      const t = TABLES[k];
+      let sh = ss_().getSheetByName(t.sheet);
+      const fresh = !sh;
+      if (fresh) { sh = ss_().insertSheet(t.sheet, ss_().getSheets().length); made.push(t.sheet); }
+      const have = fresh ? [] : heads_(sh).filter((h, i, a) => h || a.slice(i).some(Boolean));
+      t.cols.forEach((c) => {
+        if (have.indexOf(c[1].toLowerCase()) >= 0) return;
+        have.push(c[1].toLowerCase());
+        const n = have.length;
+        if (sh.getMaxColumns() < n) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+        sh.getRange(1, n).setNumberFormat('@').setValue(c[1]).setFontWeight('bold');
+        sh.getRange(2, n, sh.getMaxRows() - 1, 1).setNumberFormat(FORMAT[c[2]]);
+        if (c[3]) sh.setColumnWidth(n, c[3]);
+        if (c[0] === 'updated' || c[0] === 'rev') sh.hideColumns(n);
+        const list = c[0] !== 'type' ? null : k === 'log' ? TYPES : ACCOUNT_TYPES;
+        if (list) sh.getRange(2, n, sh.getMaxRows() - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(true).build());
+      });
+      if (fresh) sh.setFrozenRows(1);
+    });
+    if (!ss_().getSheetByName(SUMMARY)) { summary_(); made.push(SUMMARY); }
+    return made.length ? 'Created: ' + made.join(', ') : 'Money tabs already exist';
+  }
+
+  /** Calendar-month totals by formula, so the sheet can be read without the app. */
+  function summary_() {
+    const sh = ss_().insertSheet(SUMMARY, ss_().getSheets().length);
+    const C = cols_(sheet_('log'), 'log');
+    const col = (k) => "'Money Log'!$" + letter_(C[k]) + '$2:$' + letter_(C[k]);
+    const from = 'DATE(VALUE(LEFT(mon,4)),VALUE(RIGHT(mon,2)),1)';
+    const sum = (type) => 'SUMIFS(' + col('amount') + ',' + col('type') + ',"' + type + '",' + col('date') + ',">="&' + from + ',' + col('date') + ',"<"&EDATE(' + from + ',1),' + col('deleted') + ',"<>Yes")';
+    const map = (body) => '=MAP(A2:A,LAMBDA(mon,IF(mon="","",' + body + ')))';
+    sh.getRange(1, 1, 1, 5).setValues([['Month', 'Income', 'Expenses (less refunds)', 'Saved', 'Savings rate']]).setFontWeight('bold');
+    sh.getRange('A2:A').setNumberFormat('@');
+    sh.getRange('A2').setNumberFormat('General').setFormula('=IFERROR(SORT(UNIQUE(FILTER(TEXT(' + col('date') + ',"yyyy-mm"),' + col('date') + '<>"",' + col('deleted') + '<>"Yes")),1,FALSE),"")');
+    sh.getRange('B2').setFormula(map(sum('Income')));
+    sh.getRange('C2').setFormula(map(sum('Expense') + '-' + sum('Refund')));
+    sh.getRange('D2').setFormula('=MAP(A2:A,B2:B,C2:C,LAMBDA(mon,inc,out,IF(mon="","",inc-out)))');
+    sh.getRange('E2').setFormula('=MAP(A2:A,B2:B,C2:C,LAMBDA(mon,inc,out,IF(mon="","",IF(inc=0,"",(inc-out)/inc))))');
+    sh.getRange('B2:D').setNumberFormat('#,##0.00');
+    sh.getRange('E2:E').setNumberFormat('0%');
+    sh.setFrozenRows(1); sh.setColumnWidth(3, 180);
+  }
+
+  function sheet_(k) {
+    const sh = ss_().getSheetByName(TABLES[k].sheet);
+    if (!sh) throw new Error('Tab "' + TABLES[k].sheet + '" not found');
+    return sh;
+  }
+  /** Column numbers by heading, so columns can be moved in the sheet. */
+  function cols_(sh, k) {
+    const h = heads_(sh), C = {};
+    TABLES[k].cols.forEach((c) => {
+      const i = h.indexOf(c[1].toLowerCase());
+      if (i < 0) throw new Error('Column "' + c[1] + '" is missing in ' + TABLES[k].sheet + '. Run setupMoney once to add it back');
+      C[c[0]] = i + 1;
+    });
+    return C;
+  }
+  function toCell_(kind, v) {
+    if (kind === 'm') return v === '' || v == null ? '' : Math.round(Number(v) || 0) / 100;
+    if (kind === 'n') return v === '' || v == null || isNaN(Number(v)) ? '' : Number(v);
+    if (kind === 'b') return v === true || v === 'Yes' ? 'Yes' : '';
+    if (kind === 'd') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))) throw new Error('Bad date in an entry');
+      return Utilities.parseDate(v + ' 00:00', tz_(), 'yyyy-MM-dd HH:mm');
+    }
+    const s = String(v == null ? '' : v).slice(0, 2000);
+    return /^\s*[=+]/.test(s) ? ' ' + s.trim() : s; // typed text must never run as a formula
+  }
+  function fromCell_(kind, v, tz) {
+    if (kind === 'm') return v === '' ? '' : Math.round((typeof v === 'number' ? v : Number(String(v).replace(/[₹,\s]/g, '')) || 0) * 100);
+    if (kind === 'n') return v === '' ? '' : Number(v) || 0;
+    if (kind === 'b') return v === true || /^(yes|true|1)$/i.test(String(v).trim());
+    if (v instanceof Date) return Utilities.formatDate(v, tz, kind === 'd' ? 'yyyy-MM-dd' : 'yyyy-MM');
+    const s = String(v).trim();
+    if (kind !== 'd') return s;
+    const m = /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(s);
+    return m ? m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) : /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  }
+  function grid_(sh) {
+    const last = sh.getLastRow();
+    return last < 2 ? [] : sh.getRange(2, 1, last - 1, sh.getLastColumn()).getValues();
+  }
+  /** Records as rows of values (smaller than objects). since > 0: only what changed after that time. */
+  function read_(k, since) {
+    const sh = sheet_(k), C = cols_(sh, k), t = TABLES[k], tz = tz_(), rows = [];
+    grid_(sh).forEach((r) => {
+      if (r[C.id - 1] === '' || (since && !(Number(r[C.rev - 1]) > since))) return;
+      const o = t.cols.map((c) => fromCell_(c[2], r[C[c[0]] - 1], tz));
+      if (k === 'log' && (!o[0] || o[3] === '')) return; // no readable date or amount
+      rows.push(o);
+    });
+    return { cols: t.cols.map((c) => c[0]), rows: rows };
+  }
+  const newId_ = () => 's' + Utilities.getUuid().replace(/-/g, '').slice(0, 11);
+  /** Rows typed straight into the sheet have no ID yet: give them one. */
+  function fillIds_() {
+    let lock = null;
+    ORDER.forEach((k) => {
+      const sh = sheet_(k), C = cols_(sh, k), need = C[TABLES[k].need];
+      const missing = (rows) => rows.map((r, i) => (r[C.id - 1] === '' && r[need - 1] !== '' ? i + 2 : 0)).filter(Boolean);
+      if (k === 'settings' || !missing(grid_(sh)).length) return;
+      if (!lock) { lock = LockService.getScriptLock(); lock.waitLock(20000); }
+      const seen = grid_(sh);
+      missing(seen).forEach((row) => {
+        // A budget's ID is its month and category, as in the app, so the two never make a second copy.
+        let id = newId_();
+        if (k === 'budgets') {
+          const cat = String(seen[row - 2][C.category - 1]).trim(), c = read_('categories', 0);
+          const hit = c.rows.filter((x) => x[0] === cat)[0];
+          if (hit) id = fromCell_('t', seen[row - 2][C.month - 1], tz_()) + ':' + hit[c.cols.indexOf('id')];
+        }
+        sh.getRange(row, C.id).setValue(id);
+        sh.getRange(row, C.rev).setValue(Date.now());
+        if (k === 'log' && seen[row - 2][C.type - 1] === '') sh.getRange(row, C.type).setValue('Expense');
+      });
+    });
+    if (lock) { SpreadsheetApp.flush(); lock.releaseLock(); }
+  }
+  /** A renamed account or category is renamed in every entry (and budget) that uses it. */
+  function rename_(k, before, after, rev) {
+    const swap = (table, keys) => {
+      const sh = sheet_(table), C = cols_(sh, table), last = sh.getLastRow();
+      if (last < 2) return;
+      keys.forEach((key) => {
+        const rng = sh.getRange(2, C[key], last - 1, 1), v = rng.getValues();
+        let hit = false;
+        const revs = sh.getRange(2, C.rev, last - 1, 1), rv = revs.getValues();
+        v.forEach((r, i) => { if (String(r[0]).trim() === before) { r[0] = toCell_('t', after); rv[i][0] = rev; hit = true; } });
+        if (hit) { rng.setValues(v); revs.setValues(rv); } // other devices pick the new name up too
+      });
+    };
+    if (k === 'accounts') swap('log', ['from', 'to']);
+    if (k === 'categories') { swap('log', ['category']); swap('budgets', ['category']); }
+  }
+  /** Returns the records that were older than the sheet's copy, so the app can take that copy. */
+  function save_(k, recs, rev) {
+    const sh = sheet_(k), C = cols_(sh, k), t = TABLES[k], width = sh.getLastColumn(), tz = tz_();
+    const rows = grid_(sh), at = {}, stale = [], add = [];
+    rows.forEach((r, i) => { if (r[C.id - 1] !== '') at[String(r[C.id - 1])] = i; });
+    recs.forEach((rec) => {
+      const id = String(rec.id || '');
+      if (!/^[\w:.-]{1,60}$/.test(id)) throw new Error('Bad record ID');
+      if (k === 'log' && !(Number(rec.amount) > 0)) throw new Error('An entry needs an amount above zero');
+      const i = at[id];
+      let row = null;
+      if (i != null && i >= 0) {
+        row = rows[i];
+        if (Number(row[C.updated - 1]) > Number(rec.updated)) { stale.push(t.cols.map((c) => fromCell_(c[2], row[C[c[0]] - 1], tz))); return; }
+        if (k === 'accounts' || k === 'categories') {
+          const before = String(row[C.name - 1]).trim();
+          if (before && rec.name && before !== rec.name) rename_(k, before, rec.name, rev);
+        }
+      } else if (i != null) row = add[-i - 1];
+      const out = row || Array(width).fill('');
+      t.cols.forEach((c) => { if (c[0] === 'rev') out[C.rev - 1] = rev; else if (c[0] in rec) out[C[c[0]] - 1] = toCell_(c[2], rec[c[0]]); });
+      if (!row) { add.push(out); at[id] = -add.length; } else if (i >= 0) {
+        // Only our own columns are written, so formulas in extra columns survive.
+        t.cols.forEach((c) => { if (c[0] === 'rev' || c[0] in rec) sh.getRange(i + 2, C[c[0]]).setValue(out[C[c[0]] - 1]); });
+      }
+    });
+    if (add.length) {
+      const first = sh.getLastRow() + 1, lastRow = first + add.length - 1;
+      if (sh.getMaxRows() < lastRow) sh.insertRowsAfter(sh.getMaxRows(), lastRow - sh.getMaxRows() + 200);
+      t.cols.forEach((c) => {
+        const rng = sh.getRange(first, C[c[0]], add.length, 1);
+        rng.setNumberFormat(FORMAT[c[2]]);
+        rng.setValues(add.map((r) => [r[C[c[0]] - 1]]));
+      });
+    }
+    return stale;
+  }
+
+  function handle(action, req) {
+    if (action === 'moneyGet') {
+      if (!ready_()) { const lock = LockService.getScriptLock(); lock.waitLock(20000); try { if (!ready_()) setup(); } finally { lock.releaseLock(); } }
+      const since = Number(req.since) || 0, now = Date.now();
+      if (!since) fillIds_();
+      return { ok: true, now: now, full: !since, tables: all_(since) };
+    }
+    if (!ready_()) setup();
+    if (action === 'moneySave') {
+      const ops = req.records || {}, rev = Date.now(), stale = {};
+      if (ORDER.reduce((n, k) => n + (ops[k] || []).length, 0) > MAX_OPS) throw new Error('Too many changes in one request');
+      ORDER.forEach((k) => { if (ops[k] && ops[k].length) stale[k] = save_(k, ops[k], rev); });
+      SpreadsheetApp.flush();
+      const tables = all_(Number(req.since) || rev - 1);
+      ORDER.forEach((k) => { if (stale[k]) tables[k].rows = tables[k].rows.concat(stale[k]); });
+      return { ok: true, now: rev, full: false, tables: tables };
+    }
+    if (action === 'moneyReset') {
+      if (req.confirm !== 'DELETE') throw new Error('Reset needs confirm: DELETE');
+      ORDER.forEach((k) => { const sh = sheet_(k), last = sh.getLastRow(); if (last >= 2) sh.getRange(2, 1, last - 1, sh.getLastColumn()).clearContent(); });
+      SpreadsheetApp.flush();
+      return { ok: true, now: Date.now(), full: true, tables: all_(0) };
+    }
+    return { ok: false, error: 'Unknown action' };
+  }
+  function all_(since) { const o = {}; ORDER.forEach((k) => { o[k] = read_(k, since); }); return o; }
+
+  return { handle: handle, setup: setup };
+})();
+
+/** Optional: creates the Money tabs by hand. The app's first Money sync does the same. */
+function setupMoney() { return PlanMoney.setup(); }
 
 /** Run once from the Apps Script editor after pasting this file (safe to run again). */
 function setupPlanTracker() { return PlanTracker.setup(); }

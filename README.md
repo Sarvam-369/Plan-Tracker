@@ -22,6 +22,29 @@ Data lives in your Google Sheet; edits in the app sync back to it.
 Statuses: **Done** (1), **Partly** (½), **Partially** (¼), **Missed** (0), **Not Counted** (left out). **Moved** (left out of adherence): the app asks for the new date and time, writes "Moved to …" in Notes, and notes the block at that time on that day (or adds the task there). Schedule Log also has **Actual Start** and **Actual End** columns (optional).
 Leave Actual empty when you did what was planned.
 
+## Money side (Expense Tracker)
+
+Switch between **Plan** and **Money** at the top. Both use the same sheet, script and token.
+
+| Tab | What it holds |
+| --- | --- |
+| `Money Log` | One row per entry: Expense, Income, Transfer, Refund or Adjustment. Amounts are in rupees |
+| `Money Accounts` | Accounts with their opening balance. Money you owe (cards, loans) is negative |
+| `Money Categories` | Categories and subcategories |
+| `Money Budgets` | Planned amount per month and category |
+| `Money Settings` | Design, month start day and limits |
+| `Money Summary` | Income, expenses and savings per calendar month (formulas) |
+
+- The tabs are created by the first Money sync, once the script is version 3.0.0 or newer.
+- Transfers, card bill payments and loan principal are never counted as spending. A card purchase counts on the day you buy. A refund lowers its category.
+- You can type rows into `Money Log` by hand: Date, Type, Amount and From (or To) are enough. The app fills in the ID. To remove a row, put `Yes` in Deleted rather than deleting it.
+- Designs: **Midnight**, **Fintech** and **Glass**, in More → Money settings.
+- Files: `money-core.js` (sums and sentence reading), `money.js` (screens and sync), `money.css` (the three designs).
+
+## Tests
+
+`node --test tests/*.test.js` checks the sums and the script against a stand-in sheet. `node tests/e2e.js` drives the app in a browser (needs Playwright).
+
 ## Setup / upgrade from v1
 
 1. Open the sheet, then **Extensions → Apps Script**, open `PlanTracker.gs` and replace it with `apps-script/PlanTracker.gs`.
