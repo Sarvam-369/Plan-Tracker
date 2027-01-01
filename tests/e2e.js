@@ -17,20 +17,20 @@ const server = http.createServer((q, r) => { const f = path.join(ROOT, decodeURI
 
   /* A new user, connected to an empty sheet */
   const sheet = load(); let p;
+  const add = async (say, edit) => { await S(p, '.plus').click(); await S(p, '#f-say').fill(say); await S(p, '#f-say').press('Enter'); if (edit) await edit(); await act(p, 'saveentry'); await S(p, '#sheet').waitFor({ state: 'hidden' }); };
   if (on(1)) {
   p = await open(sheet); const ctx = p.context(); await synced(p);
   A.equal(sheet.recs(sheet.call('moneyGet'), 'categories').length, 24); step('starter categories reach the sheet');
   await act(p, 'newaccount'); await S(p, '#a-name').fill('HDFC'); await S(p, '#a-opening').fill('10,000.50'); await act(p, 'saveaccount');
   await S(p, '.nav [data-go=more]').click(); await S(p, '[data-go=accounts]').click(); await act(p, 'newaccount'); await S(p, '#a-name').fill('ICICI Card'); await S(p, '#a-type').selectOption('Credit card'); await S(p, '#a-opening').fill('500'); await act(p, 'saveaccount');
   await p.waitForFunction(() => document.querySelector('#money').shadowRoot.querySelector('#app').textContent.includes('₹9,500.50')); step('accounts and net worth');
-  const add = async (say, edit) => { await S(p, '.plus').click(); await S(p, '#f-say').fill(say); await S(p, '#f-say').press('Enter'); if (edit) await edit(); await act(p, 'saveentry'); await S(p, '#sheet').waitFor({ state: 'hidden' }); };
-  await add('Spent 250 on petrol by UPI', () => S(p, '#f-from').selectOption('HDFC')); await add('પેટ્રોલ માટે ૨૫૦ રૂપિયા', async () => { await S(p, '#f-from').selectOption('ICICI Card'); });
+  await add('Spent 250 on petrol by UPI', () => S(p, '#f-payacct').selectOption('UPI|HDFC')); await add('પેટ્રોલ માટે ૨૫૦ રૂપિયા', async () => { await S(p, '[data-pay=Card]').click(); await S(p, '#f-payacct').selectOption('Credit card|ICICI Card'); });
   await S(p, '.plus').click(); await S(p, '[data-type=Transfer]').click(); await S(p, '#f-amount').fill('750'); await S(p, '#f-from').selectOption('HDFC'); await S(p, '#f-to').selectOption('ICICI Card'); await act(p, 'saveentry');
   await S(p, '[data-account]').filter({ hasText: 'ICICI Card' }).filter({ hasText: '₹0' }).waitFor(); await synced(p); A.equal(log(sheet).length, 3); step('typed sentences, card bill transfer, sync');
 
   /* The form refuses wrong input */
   await S(p, '.plus').click(); await act(p, 'saveentry'); A.match(await S(p, '#f-err').innerText(), /above zero/);
-  await S(p, '#f-amount').fill('250'); await S(p, '[data-c=Transport]').click(); await S(p, '#f-from').selectOption('HDFC'); await S(p, '#f-date').fill('2099-01-01'); await act(p, 'saveentry'); A.match(await S(p, '#f-err').innerText(), /future/);
+  await S(p, '#f-amount').fill('250'); await S(p, '[data-c=Transport]').click(); await S(p, '[data-pay=UPI]').click(); await S(p, '#f-payacct').selectOption('UPI|HDFC'); await S(p, '#f-date').fill('2099-01-01'); await act(p, 'saveentry'); A.match(await S(p, '#f-err').innerText(), /future/);
   await S(p, '#f-date').fill(await p.evaluate(() => MoneyCore.ymd(new Date()))); await act(p, 'saveentry'); A.match(await S(p, '#f-err').innerText(), /already have/); A.equal(await S(p, '#f-amount').inputValue(), '250'); await act(p, 'close'); step('checks: empty, future date, duplicate');
 
   /* Split */
@@ -74,6 +74,21 @@ const server = http.createServer((q, r) => { const f = path.join(ROOT, decodeURI
   }
 
   if (on(3)) {
+  /* Paid by: only Cash at first, then a bank and a card are added from inside the form */
+  const s4 = load(); p = await open(s4); await synced(p);
+  s4.call('moneySave', { records: { log: [{ id: 'old', date: '2026-12-30', type: 'Expense', amount: 5000, from: 'Cash', category: 'Transport', title: 'Old entry', method: 'UPI', updated: 1 }] } });
+  await S(p, '.plus').click(); await S(p, '#f-amount').fill('321'); await S(p, '[data-c=Food]').click(); await S(p, '[data-pay=UPI]').click(); await act(p, 'saveentry'); A.match(await S(p, '#f-err').innerText(), /bank account/);
+  await act(p, 'payadd'); await act(p, 'close'); A.equal(await S(p, '#f-amount').inputValue(), '321');
+  await act(p, 'payadd'); await S(p, '#a-name').fill('SBI'); await S(p, '#a-digits').fill('12'); await S(p, '#a-debit').fill('0078'); await act(p, 'saveaccount'); A.match(await S(p, '#a-err').innerText(), /last 4/); await S(p, '#a-digits').fill('1234'); await act(p, 'saveaccount');
+  A.equal(await S(p, '#f-amount').inputValue(), '321'); A.equal(await S(p, '#f-payacct option:checked').innerText(), 'SBI ••1234'); await S(p, '#toast').waitFor({ state: 'hidden' }); await shot(p, 'pay-upi');
+  await S(p, '[data-pay=Card]').click(); A.equal(await S(p, '#f-payacct option:checked').innerText(), 'SBI debit card ••0078'); await S(p, '#f-payacct').selectOption('+'); await S(p, '#a-name').fill('ICICI Card'); await S(p, '#a-digits').fill('9045'); await act(p, 'saveaccount'); A.equal(await S(p, '#f-payacct option:checked').innerText(), 'ICICI Card ••9045'); await shot(p, 'pay-card'); await fits(p, 'pay'); await act(p, 'saveentry'); await synced(p);
+  const last = () => { const e = log(s4).filter((t) => t.id !== 'old').pop(); return [e.from, e.method]; }; A.deepEqual(last(), ['ICICI Card', 'Credit card']);
+  await add('Spent 60 on milk, a/c XX1234 by UPI'); await synced(p); A.deepEqual(last(), ['SBI', 'UPI']);
+  await add('Spent 61 on milk online', async () => { A.equal(await S(p, '[data-pay=Online]').getAttribute('aria-pressed'), 'true'); }); await synced(p); A.deepEqual(last(), ['SBI', 'Online']);
+  await add('Spent 62 on milk debit card 0078'); await synced(p); A.deepEqual(last(), ['SBI', 'Debit card']); await S(p, '[data-tx]').filter({ hasText: '62' }).first().click(); A.match(await S(p, '#sheet').innerText(), /SBI debit card ••0078/); await S(p, '[data-edit]').click(); A.equal(await S(p, '#f-payacct').inputValue(), 'Debit card|SBI'); await S(p, '[data-pay=Cash]').click(); A.equal(await S(p, '#f-payacct').count(), 0); await act(p, 'saveentry'); await synced(p); A.deepEqual(log(s4).filter((t) => t.amount === 6200).map((t) => [t.from, t.method]), [['Cash', 'Cash']]);
+  await S(p, '.top [data-act=sync]').click(); await S(p, '.nav [data-go=list]').click(); await S(p, '[data-act=filters]').click(); await S(p, '#fl-span').selectOption('all'); await S(p, '[data-tx=old]').click(); await S(p, '[data-edit]').click(); A.equal(await S(p, '[data-pay=UPI]').getAttribute('aria-pressed'), 'true'); await S(p, '#f-payacct').selectOption('UPI|SBI'); await act(p, 'saveentry'); await synced(p); A.equal(log(s4).find((t) => t.id === 'old').from, 'SBI');
+  const p3 = await open(s4); await synced(p3); await S(p3, '.plus').click(); await S(p3, '[data-pay=Online]').click(); A.equal(await S(p3, '#f-payacct option:checked').innerText(), 'SBI ••1234'); await p3.context().close(); step('Paid by: UPI, Online, Card, Cash'); await p.context().close();
+
   /* Old script: entries stay on the phone and go out after the update */
   const s3 = load(); p = await open(s3, { config: { url: URL_, token: TOKEN } }); p.context().old = true; await p.reload(); await S(p, '#app').filter({ hasText: 'Update the sheet script' }).waitFor(); await S(p, '.plus').click(); await S(p, '#f-say').fill('Spent 40 on tea by cash'); await S(p, '#f-say').press('Enter'); await act(p, 'saveentry'); p.context().old = false; await act(p, 'sync'); await synced(p); A.equal(log(s3).length, 1); A.equal(await S(p, '#app').filter({ hasText: 'Update the sheet script' }).count(), 0); step('older script'); await p.context().close();
   }

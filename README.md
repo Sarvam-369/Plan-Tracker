@@ -38,6 +38,7 @@ Switch between **Plan** and **Money** at the top. Both use the same sheet, scrip
 - The tabs are created by the first Money sync, once the script is version 3.0.0 or newer.
 - Transfers, card bill payments and loan principal are never counted as spending. A card purchase counts on the day you buy. A refund lowers its category.
 - You can type rows into `Money Log` by hand: Date, Type, Amount and From (or To) are enough. The app fills in the ID. To remove a row, put `Yes` in Deleted rather than deleting it.
+- **Paid by** in the expense form is UPI, Online, Card or Cash. UPI and Online list your bank accounts; Card lists credit cards and the debit cards of your bank accounts. Only the last 4 digits of a number are kept, in `Money Settings`.
 - Designs: **Midnight**, **Fintech** and **Glass**, in More → Money settings.
 - Files: `money-core.js` (sums and sentence reading), `money.js` (screens and sync), `money.css` (the three designs).
 
